@@ -1,0 +1,75 @@
+# AGENTS.md
+
+go-epicgames is a Go client for the Epic Games services that hold a player's library. It is
+unofficial, and the services are not a public API. What it should do first is in issue #1.
+
+## Order of work
+
+1. **The description.** `docs/epic-games-services.md` says how Epic's services work. The client
+   is written from it and from nothing else.
+2. **The prototype.** A throwaway program under `prototype/` that calls Epic and checks the
+   description, statement by statement. A statement Epic confirms is marked
+   `[validated YYYY-MM-DD]`; one Epic contradicts is corrected, then marked.
+3. **The client.** It relies only on validated statements. When Epic turns out to behave
+   differently, correct the description first, then the code.
+
+The prototype is deleted once the description is validated. The client never imports it and
+no code is carried over from it.
+
+## The description and the code are ours
+
+- The description states how Epic behaves in our own words. What backs a statement is that
+  the prototype has seen Epic do it, so statements carry validation marks, not references.
+- The code is written from the description. Nothing is ported or adapted from another client,
+  including request bodies and GraphQL query text: write each query ourselves, for the fields
+  the call returns.
+
+## Design rules
+
+- **Epic's data as Epic gives it.** The client gives Epic's data Go names and types. It does
+  not filter, merge or reinterpret it: what to make of the data is the caller's.
+- **The client covers what Epic offers, and the caller chooses.** Nothing Epic can tell us is
+  left out of the client because nobody has asked for it yet. A call fetches and returns
+  what the caller asked for and no more: a caller that wants only achievement counts neither
+  pays for nor receives every achievement's texts and icons. Where more information costs
+  more requests to Epic, it is a separate call or an explicit choice, never something a
+  broader call does on its own.
+- **The caller chooses language, country and platform.** None is fixed in the code.
+- **The launcher identity can be replaced.** The client id, secret and user-agents in the
+  description are defaults a caller can override, so a caller can ride out a change at Epic
+  without waiting for a release.
+- **No state between calls.** No files, no database, no package-level variables. The caller
+  passes the sign-in in; when a call renews it, the caller gets the new one back and stores it.
+- **The caller supplies the `*http.Client`.** The client adds no transport of its own and
+  writes to no global logger.
+- **The client paces, the caller budgets.** How fast Epic may be called, and waiting when Epic
+  says to try again later, is the client's. How long to keep trying is the caller's, through
+  the `context` and options. A refused sign-in and a rate limit reach the caller as typed
+  errors it can test with `errors.Is` or `errors.As`.
+- **Connections are reused.** One sync makes all its calls through the same HTTP client, so a
+  large library does not mean a name lookup per request.
+- **A cache only if the prototype shows it is needed.** If it is: optional, one item per key,
+  stored by the caller behind a small interface, holding values only this client reads. The
+  client decides when an item is out of date.
+- **No caller in the code.** Nothing is imported from, named after or shaped for one caller.
+- **Scope.** Reading what Epic holds about a player's library and about the games in its
+  store: what a player owns, catalog details, achievements, offers and prices, and whatever
+  else of that kind the description shows can be read. Not installing, launching or updating
+  games.
+- **Go version.** `go.mod` names the oldest Go release still supported, not the newest.
+- **Versions.** `v0.x` tags, free to change the interface, until the interface has proved
+  itself in use.
+
+## Secrets
+
+A sign-in is a secret. The prototype reads and writes sign-ins only under `.local/`, which is
+ignored by git. Never paste a token, an authorization code or an account id into a file that
+is committed, an issue or a commit message.
+
+The client id and secret in the description are not a player's secret: they identify Epic's
+own launcher, and signing in needs them.
+
+## Tests
+
+Test against an `httptest` server that answers as the description says Epic does. No test
+calls Epic.

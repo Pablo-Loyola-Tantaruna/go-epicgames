@@ -1,0 +1,11 @@
+# Sign-ins and anything else the prototype reads or writes
+/.local/
+
+# Editor and OS files
+.idea/
+.vscode/
+.DS_Store
+
+# Go
+*.test
+*.out
