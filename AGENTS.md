@@ -60,6 +60,31 @@ no code is carried over from it.
 - **Versions.** `v0.x` tags, free to change the interface, until the interface has proved
   itself in use.
 
+## Working here
+
+| Task | Command |
+|---|---|
+| Build | `go build ./...` |
+| Test | `go test ./...` |
+| One test | `go test -run TestName -v ./...` |
+| Lint | `golangci-lint run` |
+
+`devenv shell` gives the tools (Go, golangci-lint, jq). Launch Claude Code from inside it:
+without them on `PATH` the hooks silently do nothing.
+
+- **Each edit** (`.claude/hooks/post-edit.sh`): `gofmt` and `golangci-lint` on the Go package.
+  Fix what it reports.
+- **Turn end** (`.claude/hooks/stop-check.sh`): `go build` and `go vet` when Go files changed.
+- **`git push`** (devenv pre-push): lint and the tests. This is the hard gate.
+- **CI** runs the tests with the race detector, on the oldest supported Go and the newest, the linter and
+  `govulncheck`. `CI Gate` is the required check: keep it green and reporting when editing
+  `.github/workflows/test.yaml`.
+
+Every change lands through a pull request, squash-merged, and only when the user says to
+merge. The PR title becomes the commit, so write it as a Conventional Commit: release-please
+cuts releases from them (`feat:` and `fix:` release; `chore:`, `docs:`, `ci:`, `refactor:` and
+`test:` do not). Before `v1` a breaking change (`feat!:`) raises the minor version.
+
 ## Secrets
 
 A sign-in is a secret. The prototype reads and writes sign-ins only under `.local/`, which is

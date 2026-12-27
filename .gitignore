@@ -9,3 +9,10 @@
 # Go
 *.test
 *.out
+
+# devenv
+.devenv/
+.devenv.flake.nix
+.direnv/
+# Generated from devenv.nix git-hooks on shell entry; do not commit.
+.pre-commit-config.yaml
