@@ -6,8 +6,8 @@ The client is written from this page.
 **Only marked statements are validated.** Each statement is our understanding until the
 prototype has seen Epic do it. A statement Epic confirms gets `[validated YYYY-MM-DD]` after it;
 one Epic contradicts is corrected first. What has been seen so far was seen on one account, with
-several hundred things in its library. [Not yet known](#not-yet-known) lists what we could not
-settle without calling Epic.
+several hundred things in its library. [Not yet known](#not-yet-known) lists what is still open,
+and what it would take to settle it.
 
 ## Client identity
 
@@ -24,20 +24,42 @@ user-agent below. [validated 2026-12-27]
 A sign-in belongs to the client id it was made with: it can only be renewed with the same id and
 secret.
 
-The user-agents matter to the store's GraphQL service only, as far as seen:
+The user-agents matter to the store's GraphQL service only, as far as seen. The account, library
+and catalog services answered the same with a browser's user-agent, a made-up one and none at all.
 [validated 2026-12-27]
 
-- The account, library and catalog services answered the same with a browser's user-agent, a
-  made-up one and none at all.
-- The GraphQL service answered a made-up user-agent, and a launcher user-agent with a made-up
-  newer version, as it answers the one above. With no user-agent, or a browser's, it answered
-  403 with an HTML challenge page (`Content-Type: text/html`) in place of JSON. With the first
-  user-agent above it answered 400 and the error "GraphQL operations must contain a non-empty
-  `query` or a `persistedQuery` extension", though the query was sent.
+The GraphQL service answers a query sent without a sign-in by its user-agent:
+[validated 2026-12-29]
 
-So a user-agent the GraphQL service no longer accepts shows as a 403 that is not JSON, or as
-that 400. Epic has refused or challenged requests over user-agents before; see [What has changed
-before](#what-has-changed-before).
+| User-agent | Answer |
+|---|---|
+| The store's, above | 200, JSON |
+| A launcher's with a made-up newer version, `EpicGamesLauncher/19.1.2-…` | 200, JSON |
+| `go-epicgames-prototype` | 200, JSON |
+| Three made-up ones without "epicgames" in them, one of them shaped like the launcher's | 302 |
+| The other services', above | 302 |
+| A browser's | 302 |
+| `curl/8.0`, and none at all | 403 |
+
+- The 302 has `Content-Type: text/html`, a page that loads hCaptcha, and
+  `Location: https://store.epicgames.com:443/graphql`. [validated 2026-12-29]
+- The 403 has `Content-Type: text/html`, a challenge page, and the header
+  `cf-mitigated: challenge`. [validated 2026-12-29]
+- A GET to the address in the 302, which is what many HTTP clients send when they follow a 302 to
+  a POST, is answered 400 with JSON and the error "GraphQL operations must contain a non-empty
+  `query` or a `persistedQuery` extension": the query is lost on the way. That 400 is where
+  following the redirect ends, not an answer to the user-agent. [validated 2026-12-29]
+
+Every user-agent answered with JSON had "epicgames" in it, in capitals or not. Whether that is
+the rule is not known. A browser's user-agent got the 403 on 2026-12-27, in a request with a
+sign-in that would have followed a redirect, and the 302 on 2026-12-29, in one without a sign-in
+that would not. Whether Epic changed in between or the requests' differences account for it
+cannot be told.
+
+So a user-agent the GraphQL service no longer accepts shows as a 302 to another host or as a 403,
+neither of them JSON, and to a client that follows redirects the 302 shows as whatever the other
+host answers. Epic has refused or challenged requests over user-agents before; see [What has
+changed before](#what-has-changed-before).
 
 Which calls need a sign-in: [validated 2026-12-27]
 
@@ -112,8 +134,9 @@ still passed the check below, and the old refresh token was accepted four more t
 minutes 40 seconds after the first renewal. Each time Epic gave another new sign-in, and none of
 them ended the others: the sign-in from the first renewal could still be renewed afterwards.
 [validated 2026-12-27] The same old refresh token was accepted again 9 hours 55 minutes after
-the first renewal, by which time it had been renewed from five times. [validated 2026-12-28]
-Whether it ends later still, short of its own expiry, is [not yet known](#not-yet-known).
+the first renewal, by which time it had been renewed from five times, and again 23 hours 25
+minutes after the first renewal. [validated 2026-12-28] Whether it ends later still, short of
+its own expiry, is [not yet known](#not-yet-known).
 
 So renewing twice from one stored sign-in is not refused, and leaves two sign-ins alive. A
 caller should still store the renewed sign-in before doing anything else with it, so that the
@@ -122,7 +145,9 @@ newest one is the one kept.
 Using a refresh token again seems to lengthen the life of the access token it came with. For a
 sign-in whose refresh token had been used again 9 hours 52 minutes after the sign-in was made,
 [the check](#checking-a-sign-in) gave the old access token an `expires_at` 9 hours 52 minutes
-later than the `expires_at` the sign-in itself holds. [validated 2026-12-28] So the `expires_at`
+later than the `expires_at` the sign-in itself holds. [validated 2026-12-28] Each use moves it
+again: checked just after the refresh token was used 23 hours 26 minutes after the sign-in was
+made, the old access token had a whole 36 hours left. [validated 2026-12-28] So the `expires_at`
 a caller has stored can be earlier than the one Epic goes by. Whether the token works that long
 is [not yet known](#not-yet-known).
 
@@ -142,7 +167,13 @@ details are `token` (the access token itself), `session_id`, `account_id`, `disp
 ### A refused sign-in
 
 Epic reports a failure as a JSON document with an `errorCode`, an `errorMessage` and a
-`numericErrorCode`. [validated 2026-12-27] The ones that matter:
+`numericErrorCode`. [validated 2026-12-27] The document also has `originatingService`, the
+service that refused, such as `com.epicgames.account.public`, `com.epicgames.catalog.public` or
+`library-service`, and `intent`, which was `prod` on all but one answer. Most have
+`messageVars`, a list; the catalog's `errors.com.epicgames.common.not_found` had none. A
+refusal from the token address has two fields more: `error`, which was `invalid_grant` for a
+wrong code and for a wrong refresh token alike, and `error_description`, the same text as
+`errorMessage`. [validated 2026-12-28] The ones that matter:
 
 - `errors.com.epicgames.account.oauth.authorization_code_not_found`, with status 400 and numeric
   code 18059: the authorization code is not one Epic knows. A made-up code gets this answer.
@@ -214,8 +245,17 @@ The service also takes: [validated 2026-12-27]
 - `platform=<platform>`: only records that have that platform in their `platform` list.
 - `limit=<n>`: a smaller page. It does not count records: `limit=10` gave 12. Above 100 it makes
   no difference: `limit=1000` and `limit=5000` gave the 100 records a page has without it.
+- `includeCategories=<category>`: only records whose [catalog item](#items) has that category.
+  Of 602 records, `games` gave 542, `addons` 55, `applications` 553, `public` 249 and `software`
+  2, each the records whose catalog item had it. Given more than once it gives the records that
+  have any of them: `games` and `addons` together gave 597. Two categories in one value, with a
+  comma between, gave nothing, and so did a category that does not exist, neither with an
+  error. [validated 2026-12-28]
 
-It also accepts `includeCategories`; what that does was not clear from one answer.
+A page can be empty and not the last. The filters leave the pages where they were and take
+records out of them: with `includeCategories=software` the six pages held 0, 0, 2, 0, 0 and 0
+records, and all but the last had a `nextCursor`. [validated 2026-12-28] So the client goes on
+until there is no `nextCursor`, whatever a page holds.
 
 The same namespace and catalog item id can come in more than one record, with different
 acquisition dates. The client gives every record, as Epic does. [validated 2026-12-27]
@@ -260,8 +300,9 @@ A record has `namespace`, `catalogItemId`, `appName`, `productId`, `sandboxName`
   [validated 2026-12-28]
 - **`achievements`:** the game's totals, with the fields [a game's
   achievements](#a-games-achievements) have for the game and its sets. For a game without
-  achievements the fields are null, as there. [validated 2026-12-28] Whether it also gives the
-  list of achievements was not tried.
+  achievements the fields are null, as there. [validated 2026-12-28] It does not give the list
+  of achievements: `achievements` can be asked for, with the fields it has there, and was null
+  for a game with 117. [validated 2026-12-28]
 
 The catalog item's times are not written as the other services write them. `creationDate`,
 `lastModifiedDate`, a picture's `uploadedDate` and a release's `dateAdded` are each a string
@@ -269,8 +310,11 @@ holding the milliseconds since 1970, such as `"1767366245678"`; `dateAdded` is n
 releases. The record's own `acquisitionDate` and `availableDate` are written out as in the
 library service, and `availableDate` is null on most records. [validated 2026-12-28] `eulaIds`
 and `technicalDetails` are null where the item has none. `ageGatings` and `offers` hold objects:
-an entry of `offers` has `id` and `namespace`, and the fields of an entry of `ageGatings` were
-not found. [validated 2026-12-28]
+an entry of `offers` has `id` and `namespace`. [validated 2026-12-28] `ageGatings` is a list
+here, empty on most items, with one entry for each rating system. An entry has `ratingSystem`,
+`ageControl`, `gameRating`, `title`, `descriptor`, `element` and `ratingImage`, with the values
+the catalog service gives, and not the other fields [the catalog service](#items) has on one.
+[validated 2026-12-28]
 
 A page can come with errors beside it. Once, a page's answer had status 200, all its records,
 and five entries in `errors` saying `Library/LibraryItem/catalogItem: socket hang up` with
@@ -291,7 +335,15 @@ What it gives less of than the catalog service: [validated 2026-12-28]
 It takes `params`, an object that accepts `includeNs` and `excludeNs` (lists of namespaces),
 `platform`, `limit`, `includeMetadata` and `includeCategories`. [validated 2026-12-28]
 `includeNs` with one namespace gave only that namespace's records. [validated 2026-12-28] The
-others were accepted and not tried.
+type of `params` is `LibraryItemParams`. The others do what they do at [the library
+service](#library-items): [validated 2026-12-28]
+
+- `excludeNs` with one namespace gave every record but that namespace's.
+- `platform` `Mac` gave 115 of 602 records, each with a release for `Mac`.
+- `limit` 10 gave pages of 8 to 21 records, and `limit` 1000 the pages it gives without one.
+- `includeCategories` takes one category or a list: `addons` gave 55 records, and `games` and
+  `addons` 597.
+- `includeMetadata` false gave a null `responseMetadata`, so no way to the next page.
 
 `Launcher.libraryItems` exists too and answered with an error, "Request failed with status code
 404". [validated 2026-12-28]
@@ -440,7 +492,10 @@ Over a whole library of several hundred things: [validated 2026-12-27]
   `CloudSaveFolder`. A game that needs another launcher has `ThirdPartyManagedApp` or
   `ThirdPartyManagedProvider`.
 - `ageGatings` is an object keyed by rating system (`PEGI`, `ESRB`, `USK`, …), empty on most
-  items.
+  items. An entry has `ratingSystem`, `ratingSystemDescription`, `ageControl` (a number),
+  `gameRating`, `title`, `descriptor` and `element` (each a string with commas between),
+  `descriptorIds` and `elementIds` (lists of numbers), `isIARC`, `isTrad`, `ratingImage` and
+  `rectangularRatingImage`. [validated 2026-12-28]
 
 The table is what we expected before looking; the lists above are what Epic gave.
 
@@ -460,6 +515,10 @@ An id the catalog does not have in that namespace, whether made up or belonging 
 namespace, is left out of the answer without an error: the answer is still 200, and is `{}` when
 none of the ids is known. [validated 2026-12-27] So an item missing from the answer is how the
 client learns the catalog does not have it.
+
+One item can also be asked for by itself, at
+`…/catalog/api/shared/namespace/<namespace>/items/<catalog item id>`: the answer is the item,
+not an object keyed by its id. [validated 2026-12-28]
 
 The catalog answers 403 for an item in a `PRIVATE` sandbox.
 
@@ -498,14 +557,60 @@ Seen over four namespaces: [validated 2026-12-27]
   `roleNamesToGrant` and `allDependNsOfferIds` (lists of strings), `subOfferDependencies` (each
   with `nsOfferId` and `participationMode`), and `externalLinks`, `platformWhitelist` and
   `platformBlacklist`, lists that were always empty.
-- A `customAttributes` entry here has an `objValue` beside its `type` and `value`.
+- A `customAttributes` entry here has an `objValue` beside its `type` and `value`. It is usually
+  a string, but not always: on an entry named `contentNotes`, of `type` `JSON`, `value` was a
+  string and `objValue` an object with one key, `summary`, holding a string. [validated 2026-12-28]
 - Every time, on offers as on catalog items, is written like `2026-01-02T15:04:05.678Z`.
 - `offerType` was one of `BASE_GAME`, `EDITION`, `DLC`, `ADD_ON`, `IN_GAME_PURCHASE` and
   `OTHERS`.
 - `items` lists what the offer grants. Every item seen there was of the `audience` kind, and an
-  offer had one or two.
+  offer had one or two. Over 32 namespaces that did not hold: an offer had up to 13 items, and
+  about one item in sixteen was not an `audience` item, nearly all of them in one namespace,
+  where they were bundles, in-game things and, twice, the game's own catalog item.
+  [validated 2026-12-28]
+- An entry of `items` is a whole catalog item, with the fields [the items call](#items) gives.
+  It can have four fields more. `nsMajorItems` is a list of strings, each a namespace and a
+  catalog item id with a colon between; what it named was other `audience` items and items the
+  library did not hold, often in another namespace, and never a game the library held.
+  `nsDependsOnDlcItems` is a list that was always empty. `entitlementStartDate` and
+  `entitlementEndDate` are times, on a few items; the end was always null.
+  [validated 2026-12-28]
 - Not everything listed is on sale to the public: some offers are hidden by their categories or
   are for code redemption only, and some are the developer's own.
+
+The list takes `itemId=<catalog item id>`: only the offers that have that item in `items`. An
+`audience` item of a game's offer gave that one offer, a made-up id gave none, and `total`
+counts what is left. [validated 2026-12-28] So one request says which offers an
+[entitlement](#entitlements) belongs to.
+
+### From an offer to what the library holds
+
+Nothing leads from a base game's offer to the game in the library but the namespace they share.
+[validated 2026-12-28] What was tried:
+
+- **The offer's `items`.** Asked for the offers that have a game's own catalog item
+  (`itemId`), the catalog gave none. Over 782 offers in 32 namespaces, no offer of type
+  `BASE_GAME` or `EDITION` named a catalog item the library held, in `items` or anywhere else
+  in the offer. The two exceptions were offers of another type in one namespace, whose item was
+  the game itself.
+- **The `audience` item.** Asked of the catalog with the main game details, a base game's
+  `audience` item has no `mainGameItem`.
+- **The store.** `Catalog.catalogOffer` gives the same `items`, and its other fields (see
+  [prices from the store](#prices-from-the-store)) name pages of the store, not catalog items.
+
+For a DLC there is a way, through the game. The `audience` item a DLC's offer grants can have
+the game as its `mainGameItem`, in the offers list as in the items call, and the game's
+`dlcItemList` then holds that `audience` item. [validated 2026-12-28] So a game's `dlcItemList`,
+asked of the offers list one `itemId` at a time, gives the offers of its DLC. It does not hold
+for every DLC: of 608 offers of type `DLC` or `ADD_ON`, 48 had an item with a main game. And it
+leads to the game, not to the DLC as the library holds it.
+
+Nothing leads from a DLC's offer to the DLC in the library either. Asked for the offers that
+have it, each of the 45 add-ons of one library gave none. In a namespace where the library held
+nine DLC of a game, the DLC and the `audience` item of the offer selling it shared no id, and
+neither named the other: the `audience` item had no `mainGameItem`, and its `nsMajorItems` named
+other `audience` items. [validated 2026-12-28] So an owned DLC and the offer that sells it are
+matched only by namespace and title, which is the caller's to do.
 
 ### Prices
 
@@ -556,8 +661,127 @@ The offer also has these fields: `id`, `namespace`, `title`, `description`, `lon
 `offerType`, `status`, `effectiveDate`, `expiryDate`, `releaseDate`, `isCodeRedemptionOnly`,
 `productSlug`, `urlSlug`, `url`, `developer`, `seller` (`id`, `name`), `keyImages` (`type`,
 `url`), `items` (`id`, `namespace`), `categories` (`path`), `tags` (`id`, `name`) and
-`customAttributes` (`key`, `value`). [validated 2026-12-28] The offer has more fields than
-these: the service does not list them, so each was found by asking for it.
+`customAttributes` (`key`, `value`). [validated 2026-12-28] An entry of `items` also has `title`,
+`categories` (`path`), `releaseInfo` (`appId`) and `mainGameItem` (`id`). `linkedOfferId`,
+`linkedOfferNs` and `linkedOffer` (an offer) were null on a base game and on a DLC.
+[validated 2026-12-28] The offer also has `offerMappings`, [its store pages](#an-offers-store-pages).
+It has more fields than these: the service does not list them, so each was found by asking for it.
+
+### An offer's store pages
+
+An offer's `offerMappings` is a list of the store pages that show it, each with `pageSlug` and
+`pageType`. Base games and bundles had one page, of type `productHome`; editions, DLC and add-ons
+had one of type `offer`. [validated 2026-12-29]
+
+An offer without a page comes in one of two ways:
+
+- **An empty list**, with no error: 27 of the 40 DLC in a search by type alone.
+  [validated 2026-12-29]
+- **A null with a 404.** The offer comes with its other fields and a null `offerMappings`, and
+  `errors` has an entry with `status` 404, the message `CatalogOffer/offerMappings: Request failed
+  with status code 404`, and a `serviceResponse` holding the error `errors.com.epicgames.not_found`.
+  10 of the same 40 were answered so. Through [a search](#searching-the-store) the entry's `path`
+  was `["Catalog","searchStore","elements",3,"offerMappings"]`, and through `Catalog.catalogOffer`
+  `["Catalog","n0","offerMappings"]`. The other offers in the request came as they do otherwise,
+  one with its page, and one Epic does not have as a null with a 404 of its own, at
+  `["Catalog","n2"]`. [validated 2026-12-29]
+
+The offer's `productSlug` and `urlSlug` are not its page's address. Compared with the `pageSlug`,
+40 offers of each kind, either of them was the same for none of the newest base games, 29 of the
+base games found for `the`, 9 of the newest editions and 31 of the newest DLC.
+[validated 2026-12-29]
+
+`catalogNs` has `mappings`, which lists every page of the namespace, whichever offer is asked
+about. [validated 2026-12-29]
+
+### Searching the store
+
+The store's GraphQL service finds offers by title, and needs no sign-in: `Catalog.searchStore`. It
+holds `elements`, a list of offers, and `paging`. [validated 2026-12-28]
+
+An element is the store's own kind of offer, the type
+[`Catalog.catalogOffer`](#prices-from-the-store) gives, so it takes the fields listed there, the
+price among them, and has none of its own. [validated 2026-12-28] The `price` of an element takes a
+`country` of its own, and is null, with no error, for one Epic does not know. [validated 2026-12-28]
+
+No argument is required. With none, or with `keywords` null or empty, the search finds the whole
+store, about 31,000 offers. [validated 2026-12-28] A search that finds nothing gives an empty `elements`
+and a `total` of 0, with no error. [validated 2026-12-28]
+
+**Paging.** `paging` holds `start`, `count` and `total`, and no other field was found.
+[validated 2026-12-28]
+
+- **`count`** is how many offers a page asks for. A page is 40 offers when it is not given or 0,
+  and never more: 41, 100, 1000 and 5000 each gave 40, and `paging` then says 40. A negative one is
+  refused with `errors.com.epicgames.catalog.invalid_count`. [validated 2026-12-28]
+- **`start`** asks for the page beginning with that offer, counted from 0. A negative one counts as
+  0. [validated 2026-12-28]
+- **The last page** holds fewer offers than `count`, or just as many: it is the one where `start`
+  and `count` together reach `total`. `count` in `paging` is still that of a
+  full page. A page past the last is empty, with no error. Followed 40 at a time, a search with
+  556 offers gave each of them once. [validated 2026-12-28]
+- **Only the first 10,000** offers found can be read. A `start` for which the page would end past
+  them gives the last 40 of them again, or the last `count`, with no error. `total` is still the
+  whole number, and only `start` in `paging` tells, being lower than the one asked for: 9960 for a
+  `start` of 9961, 10,000 or 31,200. [validated 2026-12-28]
+
+**What is found.** `keywords`, a string, is matched without regard to case, and an offer must have
+all the words: `hades` found six offers and `hades soundtrack` three of them. Near misses count:
+`hadse` found the same six. What is found need not have the word in its title: `supergiant`, a
+developer's name, found that developer's games. [validated 2026-12-28]
+
+**The other arguments** are strings unless said otherwise, and each narrows, orders or words what
+is found: [validated 2026-12-28]
+
+- **`country`:** the country whose prices `priceRange` and an order by price go by. Without one
+  they were the ones for `US`. It did not change what was found or what was on sale. One Epic does
+  not know, such as `ZZ` or an empty string, is refused with
+  `errors.com.epicgames.catalog.invalid_country_code`, and a lower-case `dk` with
+  `errors.com.epicgames.catalog.open_search_error`.
+- **`locale`:** the language of the texts, and of the texts searched: with `de` the descriptions
+  came in German, and `Hexer` found 13 offers where it found one with `en-US`. Without one, and for
+  one Epic does not know, the texts are English.
+- **`namespace`:** the offers of a namespace. Several can be given with `|` between.
+- **`itemNs`:** the offers with an item of that namespace.
+- **`category`:** the offers in a category or one below it: `games` found those in
+  `games/edition/base` too. With `|` between several, an offer in any of them is found.
+- **`offerType`:** one type, written as an offer's `offerType` is. Several, with `|` or a comma
+  between, found nothing.
+- **`tag`:** the offers with a tag, by its `id`. With `|` between several, only the offers that
+  have them all are found.
+- **`supportedPlatform`:** `Windows`, `Android` and `iOS` found offers; `Mac`, `Win32` and
+  `windows` found none. With `|` between several, an offer for any of them is found.
+- **`status`:** `SUNSET` found 160 offers that are not found without it, and `ACTIVE|SUNSET` those
+  and the rest. `ACTIVE`, and a status that does not exist, found what is found without one.
+- **`allowCountries`:** the offers that may be sold in a country. With a comma between several,
+  only the offers that may be sold in all of them are found.
+- **`onSale`, `freeGame` and `comingSoon`,** booleans: true finds the offers that are so and false
+  those that are not. Together the two make the whole.
+- **`effectiveDate` and `releaseDate`:** the offers with that date in a range,
+  `[2026-01-01,2026-02-01]`, where an end can be a time such as `2026-01-01T00:00:00.000Z` and
+  either end can be left out. Anything else is refused with
+  `errors.com.epicgames.catalog.invalid_effective_date`, for either.
+- **`priceRange`:** the offers whose price now, a sale counted, is in a range, in hundredths:
+  `[0,1000]`. `(` and `)` leave an end's own value out, and either end can be left out. Anything
+  else is refused with `errors.com.epicgames.catalog.invalid_price_range`.
+- **`sortBy`:** `relevancy`, `title`, `currentPrice`, `discountPercentage`, `releaseDate`,
+  `pcReleaseDate`, `effectiveDate`, `creationDate`, `lastModifiedDate` and `viewableDate` are
+  taken. Any other tried was refused with `errors.com.epicgames.catalog.invalid_sort_by`.
+- **`sortDir`:** `ASC` or `DESC`, in either case, and `DESC` when not given. Anything else is
+  refused with `errors.com.epicgames.catalog.invalid_sort_dir`.
+
+[validated 2026-12-28]
+
+**Errors.** A search that is refused or fails is a null `searchStore` and an entry in `errors`
+whose `path` is `["Catalog","searchStore"]`, in an answer whose own status is 200. For a refusal the
+entry's `status` is the catalog service's, and `serviceResponse` holds its error. [validated 2026-12-28] A
+search can also take too long: the message is then `CatalogQuery/searchStore: timeout of 2000ms
+exceeded` and the entry's `status` 200. It was seen for pages near the 10,000th offer, and the same
+page was given when asked for again. [validated 2026-12-28]
+
+An entry in `errors` can also be about one field of one offer found, with the offers all there. It
+was seen for `offerMappings`, where a 404 says that the offer has [no store
+page](#an-offers-store-pages). [validated 2026-12-29]
 
 ## Achievements
 
@@ -737,14 +961,31 @@ record at the level Friends, while nobody signed in still got the 403 kind.
 [validated 2026-12-28] A friend still gets a null `records` from the query above: that one
 answers the owner only. [validated 2026-12-28]
 
+With the level at Only Me, the owner still got the record, and nobody else got anything of the
+profile: a friend and nobody signed in alike got a null `playerProfile` and an entry in `errors`
+with `status` 403, whose `path` is `["PlayerProfile","playerProfile"]`, whose `message` ends
+`Request failed with status code 403` and whose `serviceResponse` is a JSON document in a string
+with a `message` saying the asker does not have access to that account's profile. The answer's
+own status is 200. So at this level the refusal is of the profile, not of `productAchievements`
+within it. [validated 2026-12-28]
+
 The profile itself has `epicAccountId`, `displayName`, `avatar` (`small`, `medium` and `large`,
 each the address of an image) and `privacy`, which has `accessLevel`. The name and avatar were
-given to another account whatever the level. `accessLevel` is given to the owner only: `privacy`
-was null when anyone else asked. The values seen are `PUBLIC`, `FRIENDS` and
-`FRIENDS_OF_FRIENDS`, the last being what a new account has. [validated 2026-12-28]
+given to another account at every level but Only Me, where a friend asking for them alone was
+refused the profile as above. `accessLevel` is given to the owner only: `privacy` was null when
+anyone else asked. The values seen are `PUBLIC`, `FRIENDS`, `FRIENDS_OF_FRIENDS`, the last being
+what a new account has, and `PRIVATE`, which is the level Only Me. [validated 2026-12-28]
 
 An account id that belongs to nobody gets a null `playerProfile` and an entry in `errors` with
-`status` 404, in an answer whose own status is 200. [validated 2026-12-28]
+`status` 404, in an answer whose own status is 200. [validated 2026-12-28] A string that is no
+account id, or an empty one, gets the same. [validated 2026-12-28]
+
+A part of the profile that fails does not fail the rest. Asked for the profile and, with an
+empty `productId`, for `productAchievements` in one query, the store gave the name, avatar and
+privacy, a null `productAchievements`, and an entry in `errors` whose `path` led into it.
+[validated 2026-12-28] What failed there was one field inside the record, and it was the whole of
+`productAchievements` that came back null. [validated 2026-12-28] Whether every field of a record
+takes the whole with it, and whether the avatar or the privacy can fail on its own, is not known.
 
 ## Hours played
 
@@ -784,12 +1025,24 @@ wishlist gets an empty list. [validated 2026-12-27]
 
 An element is one offer the player has put on the wishlist. It has `id`, the element's own id;
 `offerId` and `namespace`, which name the offer; `created` and `updated`, times in UTC with
-milliseconds; `order` and `isFirstTime`, both null on the one element seen; and `offer`, the
-offer itself. [validated 2026-12-28]
+milliseconds; `order` and `isFirstTime`; and `offer`, the offer itself. [validated 2026-12-28]
+
+`order` and `isFirstTime` were null on every element seen, with one offer on the wishlist and
+with two: putting a second offer on the wishlist fills in neither. With two, the one put on
+last came first in `elements`. [validated 2026-12-28]
 
 `offer` is the store's own kind of offer, the same as
 [`Catalog.catalogOffer`](#prices-from-the-store) gives, so the fields listed there can be asked
 for here, the price among them. [validated 2026-12-28]
+
+A `country` Epic does not know, such as `ZZ` or a lower-case `dk`, gets a null `price` and no
+error. An empty string gave this account the prices it got for `DK`. [validated 2026-12-28]
+
+Without a sign-in, `wishlistItems` is null and `errors` has an entry with `status` 500 whose
+`path` is `["Wishlist","wishlistItems"]`: nothing came. [validated 2026-12-28] How the store
+answers when it fails for one entry's offer is not known. For a record's `catalogItem` in
+[the library](#library-items-from-the-store) it gives null and an entry in `errors`. Nor is it known
+how it answers here for an offer without [a store page](#an-offers-store-pages).
 
 ### Finding a player's account id
 
@@ -802,7 +1055,9 @@ GET https://account-public-service-prod03.ol.epicgames.com/account/api/public/ac
 The answer has `id`, `displayName` and `externalAuths`, an object that was empty each time.
 [validated 2026-12-28] Without a sign-in it answers 401 with
 `errors.com.epicgames.common.authentication.authentication_failed` (numeric 1032), as the other
-account calls do. [validated 2026-12-28] What it says for a name nobody has was not looked at.
+account calls do. [validated 2026-12-28] A name nobody has is answered 404 with
+`errors.com.epicgames.account.account_not_found` (numeric 18007), and `messageVars` holds the
+name. [validated 2026-12-28]
 
 ### What the store says about an account
 
@@ -816,6 +1071,16 @@ account calls do. [validated 2026-12-28] What it says for a name nobody has was 
 account, to another player and to nobody signed in alike, but with only `id` and `displayName`
 filled: the other fields were null and `externalAuths` was empty. [validated 2026-12-28] So it
 turns an account id into a display name without a sign-in.
+
+An id that belongs to nobody, a string that is no account id, an empty one and a null are each
+left out of the list, without an error, and the accounts that exist are given. When none exists
+the list is empty. Of 1001 ids in one request, the one that existed was given.
+[validated 2026-12-28]
+
+Without a sign-in, `myAccount` is not an error: it is a record with every field null and
+`externalAuths` empty. [validated 2026-12-28] How the store answers when it fails for part of
+`myAccount`, or for some of the `accounts`, is not known: no entry in `errors` has been
+about either.
 
 ## A new account, and somebody else's account
 
@@ -877,30 +1142,66 @@ able to tell "Epic changed" from "the player must sign in again".
 
 ## Not yet known
 
-For the prototype to settle:
+What is still open, by what it would take to settle it.
 
-- **Renewal.** Whether a refresh token that has been renewed from ends at some point before its
-  own expiry. It had not after 9 hours 55 minutes. And whether an access token works until the
-  `expires_at` it came with or the later one the check gives after its refresh token was used
-  again.
-- **A refused renewal.** What `invalid_refresh_token` looks like for a token that was once good,
-  and whether an expired token and a revoked one look the same.
-- **A PRIVATE id among several.** What `bulk/items` answers when one of several ids is in a
-  `PRIVATE` sandbox.
-- **From an offer to catalog items.** An offer lists `audience` items, not the game or DLC items
-  the library and `dlcItemList` use. Whether anything connects the two kinds. The catalog item's
-  `offers` in the store's library answer did not: it was almost always empty.
-- **Unusual library records.** `ue`, `PRIVATE` and records without an `appName` need an account
-  that has them.
-- **A player's achievement record.** What a partly done achievement and an award look like.
-- **Profiles and friends.** Whether a friend of a friend is given the record at the level that
-  names them, and what `accessLevel` holds for the level Only Me.
-- **The wishlist.** What `order` and `isFirstTime` hold when they are not null.
-- **Every field.** What the catalog, the library lists and the achievement queries return beyond
-  what this page lists, what else the GraphQL fields `Launcher`, `Library` and `Account` hold
-  beyond the fields found, and the fields of an `ageGatings` entry in the store's library
-  answer.
+**Time.** The prototype can settle these by waiting:
+
+- **How long an access token works.** Until the `expires_at` it came with, or the later one the
+  check gives after its refresh token was used again. The first can be asked 36 hours after a
+  sign-in was made.
+- **How long a refresh token that has been renewed from works.** Whether it ends at some point
+  before its own expiry. It had not after 23 hours 25 minutes.
+
+**The player.** These need the player to do something at Epic first:
+
+- **A refused renewal.** What `invalid_refresh_token` looks like for a token that was once good:
+  the player signs out everywhere, and the stored sign-in is then offered. Whether an expired
+  token looks the same as a revoked one needs a refresh token left for its 365 days.
 - **Getting an authorization code.** The address was used by hand, in a browser, and gave
   working codes; the prototype has not seen its answer, nor how long a code lasts.
+- **The wishlist.** What `order` and `isFirstTime` hold when they are not null, and what makes
+  them so. The store's site was not seen to offer the player a way to put the wishlist in an
+  order, so nothing the player can do there is known to fill them in. And how an offer without a
+  store page is answered for here: that needs such an offer on the wishlist.
+
+**Another account.** These need an account, or things on one, that the prototype did not have:
+
+- **Unusual library records.** `ue`, `PRIVATE` and records without an `appName`.
+- **A PRIVATE id.** That the catalog answers 403 for an item in a `PRIVATE` sandbox, and what
+  `bulk/items` answers when one of several ids is in one.
+- **A player's achievement record.** What a partly done achievement and an award look like.
+- **Friends.** Whether a friend of a friend is given the record at the level that names them.
+- **`corrective_action_required`.** What the refusal looks like, for an account Epic wants
+  something of.
+- **Another client id.** That a sign-in can only be renewed with the id and secret it was made
+  with.
+
+**A rate limit.** No 429 has been seen, and looking for one means sending requests several at a
+time until Epic limits the account, for a time nobody knows:
+
 - **Limits in numbers.** Where the limits are for requests sent several at a time, what Epic
   sends with a 429 (a `Retry-After`?), and how long a limit lasts.
+
+**A failure at Epic.** These need Epic to fail, which it does not do on demand:
+
+- **Part of an account or a wishlist.** How the store answers when it fails for part of
+  `myAccount`, for some of the `accounts`, for one wishlist entry's offer, or for a profile's
+  avatar or privacy.
+
+**Asking for each.** Open for as long as anyone cares to guess:
+
+- **Arguments of a search without a known effect.** `searchStore` takes `itemId`, `gamePlatform`,
+  `merchantGroup`, `gameType` and `gameMode`, strings, `discountPercentage`, a whole number, and
+  `prePurchase`, a boolean, and with every value tried it found what it finds without them. It
+  takes `storeId`, a string, too, and found nothing with every value tried. Other arguments may
+  exist.
+- **An empty country for `Catalog.catalogOffer`.** What its `price` holds when `country` is an
+  empty string. On [the wishlist](#the-wishlist) an empty string gave an account the prices it
+  got for `DK`, but the wishlist needs a sign-in and `Catalog.catalogOffer` does not.
+- **Which user-agents the GraphQL service accepts.** Every one it answered with JSON had
+  "epicgames" in it, but few were tried. Nor is it known whether a sign-in changes what a
+  browser's user-agent gets.
+- **Every GraphQL field.** The GraphQL service does not list its fields, so what the achievement
+  queries, `Catalog.catalogOffer` and the fields `Launcher`, `Library` and `Account` hold beyond
+  the fields found can only be found by asking for each. The other services send whole documents,
+  and every field in every answer kept from them is on this page. [validated 2026-12-28]

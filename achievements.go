@@ -3,7 +3,7 @@ package epicgames
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"time"
 )
 
@@ -121,9 +121,9 @@ func (w *wireGameAchievements) game() *GameAchievements {
 // nothing: Epic answers the two alike. Sixty games go in a request.
 //
 // When Epic fails for some of the games, those have no key, the rest are
-// returned, and the error holds what Epic said about each failure. When a
-// request fails whole, the games of the requests before it are returned
-// with the error.
+// returned, and the error is [ErrPartial] and holds what Epic said about
+// each failure. When a request fails whole, the games of the requests before
+// it are returned with the error, which is not [ErrPartial].
 func (c *Client) AchievementTotals(ctx context.Context, s SignIn, namespaces []string) (map[string]*GameAchievements, error) {
 	// Epic wants a locale with every request for a game's achievements.
 	// The totals hold no text, so which one is sent makes no difference.
@@ -135,8 +135,8 @@ func (c *Client) AchievementTotals(ctx context.Context, s SignIn, namespaces []s
 // in the locale asked for, such as "en" or "de". A locale Epic does not know
 // gives English texts. It needs no sign-in.
 //
-// The answer is as [Client.AchievementTotals] gives it, with the
-// achievements filled in. A request holds 35 games, and its answer can be
+// The answer is as [Client.AchievementTotals] gives it, [ErrPartial]
+// included, with the achievements filled in. A request holds 35 games, and its answer can be
 // more than a megabyte.
 func (c *Client) Achievements(ctx context.Context, s SignIn, locale string, namespaces []string) (map[string]*GameAchievements, error) {
 	return c.gameAchievements(ctx, s, "achievements", locale, namespaces, gameListSelection)
@@ -144,16 +144,14 @@ func (c *Client) Achievements(ctx context.Context, s SignIn, locale string, name
 
 func (c *Client) gameAchievements(ctx context.Context, s SignIn, name, locale string, namespaces []string, selection string) (map[string]*GameAchievements, error) {
 	q := aliased{
-		top: "Achievement", field: "productAchievementsRecordBySandbox", shared: "$l: String!",
-		decl:      func(i int) string { return fmt.Sprintf("$s%d: String!", i) },
-		args:      func(i int) string { return fmt.Sprintf("sandboxId: $s%d, locale: $l", i) },
-		selection: selection,
+		top: "Achievement", field: "productAchievementsRecordBySandbox",
+		each:      []argument{{"sandboxId", "String!"}},
+		shared:    []given{{argument{"locale", "String!"}, locale}},
+		selection: selectionSet{text: selection},
 	}
 	games := make(map[string]*GameAchievements, len(namespaces))
-	err := askEach(ctx, c, s, name, q, len(namespaces), map[string]any{"l": locale},
-		func(variables map[string]any, alias, thing int) {
-			variables[fmt.Sprintf("s%d", alias)] = namespaces[thing]
-		},
+	err := askEach(ctx, c, call{name: name, signIn: s, needs: needsNothing}, q, len(namespaces),
+		func(thing int) []any { return []any{namespaces[thing]} },
 		func(thing int, w *wireGameAchievements) { games[namespaces[thing]] = w.game() })
 	return games, err
 }
@@ -246,19 +244,23 @@ func (w wirePlayerRecord) record() PlayerRecord {
 // the game was played. Some fifty games go in a request.
 //
 // When Epic fails for some of the games, those have no key, the rest are
-// returned, and the error holds what Epic said about each failure. When a
-// request fails whole, the games of the requests before it are returned
-// with the error.
+// returned, and the error is [ErrPartial] and holds what Epic said about
+// each failure. When a request fails whole, the games of the requests before
+// it are returned with the error, which is not [ErrPartial].
 //
-// Epic gives a record to the player it belongs to only. Another player's is
-// read with [Client.ProfileAchievementTotals].
+// Epic gives a record to the player it belongs to only, asked for by the
+// sign-in's AccountID: a sign-in without one fails with [ErrUnauthorized],
+// without asking Epic. Another player's record is read with
+// [Client.ProfileAchievementTotals].
 func (c *Client) PlayerAchievementTotals(ctx context.Context, s SignIn, namespaces []string) (map[string][]PlayerRecord, error) {
 	return c.playerRecords(ctx, s, "player achievement totals", namespaces, playerTotalsSelection)
 }
 
 // PlayerAchievements reads the signed-in player's progress in each
 // namespace's game, as [Client.PlayerAchievementTotals] does, with every
-// achievement the player has unlocked and when.
+// achievement the player has unlocked and when. It needs the sign-in's
+// AccountID and fails as that call does, with [ErrPartial] when Epic fails
+// for some of the games.
 func (c *Client) PlayerAchievements(ctx context.Context, s SignIn, namespaces []string) (map[string][]PlayerRecord, error) {
 	return c.playerRecords(ctx, s, "player achievements", namespaces, playerListSelection)
 }
@@ -270,20 +272,15 @@ type wirePlayerRecords struct {
 }
 
 func (c *Client) playerRecords(ctx context.Context, s SignIn, name string, namespaces []string, selection string) (map[string][]PlayerRecord, error) {
-	if err := signedIn(s, name); err != nil {
-		return nil, err
-	}
 	q := aliased{
-		top: "PlayerAchievement", field: "playerAchievementGameRecordsBySandbox", shared: "$a: String!",
-		decl:      func(i int) string { return fmt.Sprintf("$s%d: String!", i) },
-		args:      func(i int) string { return fmt.Sprintf("epicAccountId: $a, sandboxId: $s%d", i) },
-		selection: "records { " + selection + " }",
+		top: "PlayerAchievement", field: "playerAchievementGameRecordsBySandbox",
+		each:      []argument{{"sandboxId", "String!"}},
+		shared:    []given{{argument{"epicAccountId", "String!"}, s.AccountID}},
+		selection: selectionSet{text: "records { " + selection + " }"},
 	}
 	records := make(map[string][]PlayerRecord, len(namespaces))
-	err := askEach(ctx, c, s, name, q, len(namespaces), map[string]any{"a": s.AccountID},
-		func(variables map[string]any, alias, thing int) {
-			variables[fmt.Sprintf("s%d", alias)] = namespaces[thing]
-		},
+	err := askEach(ctx, c, call{name: name, signIn: s, needs: needsAccountID}, q, len(namespaces),
+		func(thing int) []any { return []any{namespaces[thing]} },
 		func(thing int, w *wirePlayerRecords) {
 			var recs []PlayerRecord
 			if w != nil && w.Records != nil {
@@ -304,7 +301,7 @@ type Profile struct {
 	// Avatar holds the addresses of the player's picture in three sizes.
 	Avatar *Avatar `json:"avatar"`
 	// Privacy is given to the player the profile belongs to only: it is nil
-	// when anyone else asks.
+	// when anyone else asks, and when Epic failed to give it.
 	Privacy *ProfilePrivacy `json:"privacy"`
 }
 
@@ -326,7 +323,14 @@ type ProfilePrivacy struct {
 // and picture are given whatever the player's privacy level, and without a
 // sign-in too. An account id that belongs to nobody fails with an error
 // that is [ErrNotFound].
+//
+// When the store sends errors beside the profile, what came of it is
+// returned with an error that is [ErrPartial] and holds what Epic said about
+// each failure. Epic has not been seen to fail for the picture or the
+// privacy alone; going by how it answers for the rest of a profile, a piece
+// that failed is empty.
 func (c *Client) Profile(ctx context.Context, s SignIn, accountID string) (Profile, error) {
+	const name = "player profile"
 	const query = "query ($id: String!) { PlayerProfile { playerProfile(epicAccountId: $id) { " +
 		"epicAccountId displayName avatar { small medium large } privacy { accessLevel } } } }"
 	var data struct {
@@ -334,14 +338,18 @@ func (c *Client) Profile(ctx context.Context, s SignIn, accountID string) (Profi
 			PlayerProfile *Profile `json:"playerProfile"`
 		} `json:"PlayerProfile"`
 	}
-	if err := c.graphql(ctx, s, "player profile", query, map[string]any{"id": accountID}, &data); err != nil {
+	entries, err := c.graphql(ctx, call{name: name, signIn: s, needs: needsNothing}, query, map[string]any{"id": accountID}, &data)
+	if err != nil {
 		return Profile{}, err
 	}
-	if data.PlayerProfile.PlayerProfile == nil {
-		return Profile{}, &Error{Service: ServiceStore, Call: "player profile", Status: 200,
-			Err: fmt.Errorf("the answer has no profile and no error")}
+	profile := data.PlayerProfile.PlayerProfile
+	if profile == nil {
+		if len(entries) == 0 {
+			return Profile{}, unexpectedAnswer(ServiceStore, name, errors.New("the answer has no profile and no error"))
+		}
+		return Profile{}, outcome(name, entries, false, nil)
 	}
-	return *data.PlayerProfile.PlayerProfile, nil
+	return *profile, outcome(name, entries, true, nil)
 }
 
 // ProfileAchievements is Epic's answer about a player's progress in one
@@ -366,13 +374,18 @@ type ProfileAchievements struct {
 // The game is named by the ProductID of its [GameAchievements], not by its
 // namespace. An account id that belongs to nobody fails with an error that
 // is [ErrNotFound].
+//
+// When the store sends errors, the call returns the error alone, never
+// [ErrPartial]: the one time Epic was seen to fail for a field inside the
+// record, the whole record was missing.
 func (c *Client) ProfileAchievementTotals(ctx context.Context, s SignIn, accountID, productID string) (ProfileAchievements, error) {
 	return c.profileAchievements(ctx, s, "profile achievement totals", accountID, productID, playerTotalsSelection)
 }
 
 // ProfileAchievements reads any player's progress in one game, as
 // [Client.ProfileAchievementTotals] does, with every achievement the player
-// has unlocked and when.
+// has unlocked and when. It fails as that call does, never with
+// [ErrPartial].
 func (c *Client) ProfileAchievements(ctx context.Context, s SignIn, accountID, productID string) (ProfileAchievements, error) {
 	return c.profileAchievements(ctx, s, "profile achievements", accountID, productID, playerListSelection)
 }
@@ -391,13 +404,18 @@ func (c *Client) profileAchievements(ctx context.Context, s SignIn, name, accoun
 			} `json:"playerProfile"`
 		} `json:"PlayerProfile"`
 	}
-	if err := c.graphql(ctx, s, name, query, map[string]any{"id": accountID, "pid": productID}, &data); err != nil {
+	r := call{name: name, signIn: s, needs: needsNothing}
+	entries, err := c.graphql(ctx, r, query, map[string]any{"id": accountID, "pid": productID}, &data)
+	if err != nil {
 		return ProfileAchievements{}, err
+	}
+	if len(entries) > 0 {
+		// Nothing is kept of a record that came with errors.
+		return ProfileAchievements{}, outcome(name, entries, false, nil)
 	}
 	profile := data.PlayerProfile.PlayerProfile
 	if profile == nil || profile.ProductAchievements == nil {
-		return ProfileAchievements{}, &Error{Service: ServiceStore, Call: name, Status: 200,
-			Err: fmt.Errorf("the answer has no achievements and no error")}
+		return ProfileAchievements{}, unexpectedAnswer(ServiceStore, name, errors.New("the answer has no achievements and no error"))
 	}
 	answer := profile.ProductAchievements
 	if answer.Data == nil {

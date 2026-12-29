@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"net/url"
 )
 
@@ -21,16 +20,13 @@ type AccountLookup struct {
 // AccountByDisplayName finds the account that has a display name, which is
 // how to get the account id [Client.Profile] is asked by.
 func (c *Client) AccountByDisplayName(ctx context.Context, s SignIn, displayName string) (AccountLookup, error) {
-	const name = "account by display name"
-	if err := signedIn(s, name); err != nil {
-		return AccountLookup{}, err
-	}
 	var a AccountLookup
 	err := c.getJSON(ctx, call{
 		service: ServiceAccount,
-		name:    name,
+		name:    "account by display name",
 		url:     c.endpoints.Account + "/account/api/public/account/displayName/" + url.PathEscape(displayName),
-		auth:    bearer(s),
+		signIn:  s,
+		needs:   needsSignIn,
 	}, &a)
 	if err != nil {
 		return AccountLookup{}, err
@@ -74,23 +70,29 @@ const storeAccountSelection = "id displayName email country name lastName prefer
 	"externalAuths { type externalAuthId externalAuthIdType accountId externalDisplayName authIds { id type } }"
 
 // MyAccount reads what the store says about the signed-in player's account.
+//
+// The account is given whole or not at all: when the store sends errors, the
+// call returns the error alone, never [ErrPartial]. Epic has not been seen to
+// fail for part of an account, and an empty field already means that Epic
+// holds nothing there.
 func (c *Client) MyAccount(ctx context.Context, s SignIn) (StoreAccount, error) {
 	const name = "my account"
-	if err := signedIn(s, name); err != nil {
-		return StoreAccount{}, err
-	}
 	const query = "query { Account { myAccount { " + storeAccountSelection + " } } }"
 	var data struct {
 		Account struct {
 			MyAccount *StoreAccount `json:"myAccount"`
 		} `json:"Account"`
 	}
-	if err := c.graphql(ctx, s, name, query, nil, &data); err != nil {
+	entries, err := c.graphql(ctx, call{name: name, signIn: s, needs: needsSignIn}, query, nil, &data)
+	if err != nil {
 		return StoreAccount{}, err
 	}
+	if len(entries) > 0 {
+		// Nothing is kept of an account that came with errors.
+		return StoreAccount{}, outcome(name, entries, false, nil)
+	}
 	if data.Account.MyAccount == nil {
-		return StoreAccount{}, &Error{Service: ServiceStore, Call: name, Status: http.StatusOK,
-			Err: errors.New("the answer has no account and no error")}
+		return StoreAccount{}, unexpectedAnswer(ServiceStore, name, errors.New("the answer has no account and no error"))
 	}
 	return *data.Account.MyAccount, nil
 }
@@ -104,15 +106,25 @@ type AccountName struct {
 // Accounts reads the display names of any accounts, by account id. It needs
 // no sign-in. What else the store holds about an account it gives to the
 // account's own player only: see [Client.MyAccount].
+//
+// An id Epic has no account for is left out of the list, without an error.
+// When the store does send errors, the call returns the error alone, never
+// [ErrPartial]: Epic has not been seen to fail for some of the accounts.
 func (c *Client) Accounts(ctx context.Context, s SignIn, accountIDs []string) ([]AccountName, error) {
+	const name = "accounts"
 	const query = "query ($ids: [String]!) { Account { accounts(accountIds: $ids) { id displayName } } }"
 	var data struct {
 		Account struct {
 			Accounts []AccountName `json:"accounts"`
 		} `json:"Account"`
 	}
-	if err := c.graphql(ctx, s, "accounts", query, map[string]any{"ids": accountIDs}, &data); err != nil {
+	entries, err := c.graphql(ctx, call{name: name, signIn: s, needs: needsNothing}, query, map[string]any{"ids": accountIDs}, &data)
+	if err != nil {
 		return nil, err
+	}
+	if len(entries) > 0 {
+		// Nothing is kept of a list that came with errors.
+		return nil, outcome(name, entries, false, nil)
 	}
 	return data.Account.Accounts, nil
 }

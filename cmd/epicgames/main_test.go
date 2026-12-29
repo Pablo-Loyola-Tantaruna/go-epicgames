@@ -56,6 +56,22 @@ func newFakeEpic(t *testing.T) *fakeEpic {
 					"errors":[{"message":"Request failed with status code 404","path":["Catalog","n1"],"status":404}]}`)
 				return
 			}
+			if strings.Contains(string(body), "searchStore") {
+				io.WriteString(w, `{"data":{"Catalog":{"searchStore":{"elements":[{"id":"found","namespace":"ns","price":{"totalPrice":{
+					"originalPrice":5900,"discountPrice":2950,"discount":2950,"currencyCode":"DKK"}}}],"paging":{"start":0,"count":40,"total":90}}}}}`)
+				return
+			}
+			if strings.Contains(string(body), "wishlistItems") {
+				io.WriteString(w, `{"data":{"Wishlist":{"wishlistItems":{"elements":[{"id":"w1","offerId":"offer-1","namespace":"ns",
+					"created":"2026-01-02T15:04:05.678Z","updated":"2026-01-02T15:04:05.678Z","offer":null}]}}},
+					"errors":[{"message":"socket hang up","path":["Wishlist","wishlistItems","elements",0,"offer"],"status":500}]}`)
+				return
+			}
+			if strings.Contains(string(body), "playerProfile") {
+				io.WriteString(w, `{"data":{"PlayerProfile":{"playerProfile":{"epicAccountId":"account-2","displayName":"Other","avatar":null,"privacy":null}}},
+					"errors":[{"message":"socket hang up","path":["PlayerProfile","playerProfile","avatar"],"status":500}]}`)
+				return
+			}
 			io.WriteString(w, `{"data":{"Achievement":{"n0":{"productId":"p","sandboxId":"ns1","totalAchievements":3,"totalProductXP":30,"achievementSets":[]}}}}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -212,6 +228,43 @@ func TestPricesListsWhatEpicAnsweredInTheOrderAsked(t *testing.T) {
 	}
 }
 
+func TestSearchReadsOnePageWhenToldWhere(t *testing.T) {
+	f := newFakeEpic(t)
+	code, stdout, stderr := f.invoke(t, filepath.Join(t.TempDir(), "none.json"), "",
+		"-anonymous", "search", "-country", "DK", "-count", "40", "-on-sale=false", "-start", "0", "some", "game")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	var got struct {
+		Offers []struct{ ID string }
+		Total  int
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("printed %s: %v", stdout, err)
+	}
+	if len(got.Offers) != 1 || got.Offers[0].ID != "found" || got.Total != 90 {
+		t.Errorf("printed %s, want the page with its total", stdout)
+	}
+	if len(f.forms) != 1 || !strings.Contains(f.forms[0], `"keywords":"some game"`) || !strings.Contains(f.forms[0], `"onSale":false`) {
+		t.Errorf("Epic was asked %v", f.forms)
+	}
+}
+
+func TestAPartialAnswerIsPrintedWithTheError(t *testing.T) {
+	f := newFakeEpic(t)
+	path := filepath.Join(t.TempDir(), "signin.json")
+	writeSignIn(t, path, time.Now().Add(10*time.Hour))
+	for want, args := range map[string][]string{
+		"offer-1": {"wishlist", "-offers"},
+		"Other":   {"profile", "account-2"},
+	} {
+		code, stdout, stderr := f.invoke(t, path, "", args...)
+		if code == 0 || !strings.Contains(stdout, want) || !strings.Contains(stderr, "socket hang up") {
+			t.Errorf("%v: exit %d, printed %q and %q, want what came and the error", args, code, stdout, stderr)
+		}
+	}
+}
+
 func TestAnonymousIsRefusedForWhatNeedsASignIn(t *testing.T) {
 	f := newFakeEpic(t)
 	code, _, stderr := f.invoke(t, filepath.Join(t.TempDir(), "none.json"), "", "-anonymous", "library")
@@ -244,6 +297,8 @@ func TestWrongArguments(t *testing.T) {
 		{"assets"},
 		{"prices", "ns/offer"},
 		{"prices", "-country", "DK", "not-an-offer"},
+		{"search"},
+		{"search", "-max", "0", "game"},
 		{"achievements"},
 		{"achievements", "-all", "ns1"},
 	} {

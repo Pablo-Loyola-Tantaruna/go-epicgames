@@ -1,7 +1,9 @@
 # AGENTS.md
 
-go-epicgames is a Go client for the Epic Games services that hold a player's library. It is
-unofficial, and the services are not a public API. What it should do first is in issue #1.
+go-epicgames is a Go library for reading a player's Epic Games account: what they own, their
+achievements, hours played and wishlist, and the store's catalog and prices. This file calls
+the library's code the client. It is unofficial, and Epic's services are not a public API. What
+it should do first is in issue #1.
 
 ## Order of work
 
@@ -91,6 +93,9 @@ merge. The PR title becomes the commit, so write it as a Conventional Commit: re
 cuts releases from them (`feat:` and `fix:` release; `chore:`, `docs:`, `ci:`, `refactor:` and
 `test:` do not). Before `v1` a breaking change (`feat!:`) raises the minor version.
 
+Cutting a release, its hand-written summary, overrides, 1.0.0: `docs/agents/releasing.md`. Read it
+before touching the release PR.
+
 ## Secrets
 
 A sign-in is a secret. The prototype reads and writes sign-ins only under `.local/`, which is
@@ -104,3 +109,19 @@ own launcher, and signing in needs them.
 
 Test against an `httptest` server that answers as the description says Epic does. No test
 calls Epic.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues on `drzero42/go-epicgames`, through the `gh` CLI. See
+`docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default triage labels, each named after its role. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` at the repo root and ADRs under `docs/adr/`. See
+`docs/agents/domain.md`.

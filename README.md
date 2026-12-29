@@ -1,8 +1,8 @@
 # go-epicgames
 
-A Go client for the Epic Games services that hold a player's library: signing in, listing the
-games and DLC an account owns, reading their catalog details, offers and prices, and reading
-the player's achievements.
+A Go library for reading a player's Epic Games account: signing in, listing the games and DLC
+the account owns, reading their catalog details, offers and prices, searching the store, and
+reading the player's achievements, hours played and wishlist.
 
 It is unofficial. It is not affiliated with, endorsed by or supported by Epic Games, and the
 services it talks to are not a public API: Epic can change them without notice.
@@ -40,6 +40,7 @@ What the client reads:
 | Signing in | `SignIn`, `Renew`, `Fresh`, `Verify` |
 | What an account owns | `Library`, `StoreLibrary`, `LauncherAssets`, `Entitlements` |
 | The catalog | `CatalogItems`, `Offers` |
+| Searching the store | `StoreSearch`, `StoreSearchPage` |
 | Prices | `StorePrices`, `StoreOffers` |
 | Achievements | `AchievementTotals`, `Achievements`, `PlayerAchievementTotals`, `PlayerAchievements`, `ProfileAchievementTotals`, `ProfileAchievements` |
 | The player | `Playtime`, `Wishlist`, `MyAccount`, `Accounts`, `Profile`, `AccountByDisplayName` |
@@ -47,9 +48,10 @@ What the client reads:
 The client paces its requests and waits out a rate limit, for as long as the `context` and
 `WithRateLimitPatience` allow. A call that makes several requests returns what it fetched
 together with the error when something fails, and where Epic failed for only some of what was
-asked, those are left out of the answer and the rest is returned. Failures can be told apart
-with `errors.Is`: `ErrSignInAgain`, `ErrCodeRefused`, `ErrCorrectiveAction`, `ErrUnauthorized`,
-`ErrRateLimited`, `ErrUnreachable`, `ErrUnexpectedAnswer` and more.
+asked, those are left out of the answer and the rest is returned with an error that is
+`ErrPartial`. Failures can be told apart with `errors.Is`: `ErrSignInAgain`, `ErrCodeRefused`,
+`ErrCorrectiveAction`, `ErrUnauthorized`, `ErrNotFound`, `ErrPartial`, `ErrRateLimited`,
+`ErrUnreachable`, `ErrUnexpectedAnswer` and more.
 
 A call never renews the sign-in on its own: call `Fresh` before a sync. A call that needs a
 sign-in and is given none fails without asking Epic.
@@ -64,6 +66,7 @@ go run github.com/drzero42/go-epicgames/cmd/epicgames@latest login
 go run github.com/drzero42/go-epicgames/cmd/epicgames@latest store-library -catalog -achievements
 go run github.com/drzero42/go-epicgames/cmd/epicgames@latest progress -all
 go run github.com/drzero42/go-epicgames/cmd/epicgames@latest -anonymous prices -country DK <namespace>/<offer id>
+go run github.com/drzero42/go-epicgames/cmd/epicgames@latest -anonymous search -country DK -details <keywords>
 ```
 
 Without arguments it lists its commands. `login` keeps the sign-in in

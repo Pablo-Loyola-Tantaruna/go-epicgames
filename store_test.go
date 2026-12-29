@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -51,7 +53,7 @@ func TestAchievementTotalsAsksForManyGamesInFewRequests(t *testing.T) {
 			t.Errorf("the totals were asked for with every achievement: %s", query[:200])
 		}
 		return http.StatusOK, perAlias("Achievement", query, func(i int) string {
-			ns := v[fmt.Sprintf("s%d", i)].(string)
+			ns := v[fmt.Sprintf("sandboxId%d", i)].(string)
 			if strings.HasSuffix(ns, "7") {
 				return noAchievements
 			}
@@ -69,6 +71,9 @@ func TestAchievementTotalsAsksForManyGamesInFewRequests(t *testing.T) {
 	seen := f.seen()
 	if len(seen) != 3 {
 		t.Errorf("%d requests were made for 130 games, want 3 of at most 60", len(seen))
+	}
+	if query, _ := seen[0].graphql(t); aliases(query) != 60 {
+		t.Errorf("the first request asks for %d games, want the store's most: 60", aliases(query))
 	}
 	for _, r := range seen {
 		if r.Header.Get("Authorization") != "" {
@@ -95,8 +100,8 @@ func TestAchievementTotalsAsksForManyGamesInFewRequests(t *testing.T) {
 
 func TestAchievementsGivesEveryAchievementInTheLocaleAskedFor(t *testing.T) {
 	c, f := store(t, func(query string, v map[string]any) (int, string) {
-		if v["l"] != "de" {
-			t.Errorf("locale sent: %v", v["l"])
+		if v["locale"] != "de" {
+			t.Errorf("locale sent: %v", v["locale"])
 		}
 		return http.StatusOK, perAlias("Achievement", query, func(i int) string {
 			return `{"productId":"p","sandboxId":"s","totalAchievements":2,"totalProductXP":150,"platinumRarity":{"percent":0.5},
@@ -121,6 +126,10 @@ func TestAchievementsGivesEveryAchievementInTheLocaleAskedFor(t *testing.T) {
 	}
 	if n := len(f.seen()); n != 3 {
 		t.Errorf("%d requests were made for 100 games, want 3 of at most 35", n)
+	}
+	// Epic answered 35 games with every achievement and refused 37.
+	if query, _ := f.seen()[0].graphql(t); aliases(query) != 35 {
+		t.Errorf("the first request asks for %d games, want 35", aliases(query))
 	}
 	g := games["ns-99"]
 	if g == nil || len(g.Achievements) != 2 {
@@ -160,12 +169,12 @@ func TestAchievementsKeepsWhatItFetchedWhenARequestFails(t *testing.T) {
 func TestAchievementTotalsLeavesOutTheGamesEpicFailedFor(t *testing.T) {
 	c, f := store(t, func(query string, v map[string]any) (int, string) {
 		data := perAlias("Achievement", query, func(i int) string {
-			if v["s0"] == "ns-0" && (i == 4 || i == 9) {
+			if v["sandboxId0"] == "ns-0" && (i == 4 || i == 9) {
 				return "null"
 			}
 			return noAchievements
 		})
-		if v["s0"] == "ns-0" {
+		if v["sandboxId0"] == "ns-0" {
 			data = strings.TrimSuffix(data, "}") + `,"errors":[
 				{"message":"socket hang up","path":["Achievement","n4"],"status":500},
 				{"message":"socket hang up","path":["Achievement","n9","achievementSets"],"status":500}]}`
@@ -177,6 +186,7 @@ func TestAchievementTotalsLeavesOutTheGamesEpicFailedFor(t *testing.T) {
 	if !errors.As(err, &e) || len(e.GraphQL) != 2 || e.GraphQL[0].Path[1] != "n4" {
 		t.Fatalf("err = %v, want Epic's two errors", err)
 	}
+	checkKind(t, err, ErrPartial)
 	if len(games) != 128 {
 		t.Errorf("got %d games, want all but the two Epic failed for", len(games))
 	}
@@ -193,14 +203,82 @@ func TestAchievementTotalsLeavesOutTheGamesEpicFailedFor(t *testing.T) {
 	}
 }
 
+// failingGames is a store that fails for the games in failing, each with the
+// status given, and has no achievements for the rest.
+func failingGames(t *testing.T, failing map[string]int) *Client {
+	t.Helper()
+	c, _ := store(t, func(query string, v map[string]any) (int, string) {
+		var entries []string
+		data := perAlias("Achievement", query, func(i int) string {
+			status, fails := failing[v[fmt.Sprintf("sandboxId%d", i)].(string)]
+			if !fails {
+				return noAchievements
+			}
+			entries = append(entries, fmt.Sprintf(`{"message":"failed","path":["Achievement","n%d"],"status":%d}`, i, status))
+			return "null"
+		})
+		if len(entries) > 0 {
+			data = strings.TrimSuffix(data, "}") + `,"errors":[` + strings.Join(entries, ",") + `]}`
+		}
+		return http.StatusOK, data
+	})
+	return c
+}
+
+func TestAPartialAnswerWithA404IsNotNotFound(t *testing.T) {
+	c := failingGames(t, map[string]int{"ns-1": 404})
+	games, err := c.AchievementTotals(context.Background(), SignIn{}, names("ns", 3))
+	checkKind(t, err, ErrPartial)
+	if len(games) != 2 {
+		t.Errorf("got %d games, want the two Epic answered for", len(games))
+	}
+}
+
+func TestAPartialAnswerCanBeSpreadOverRequests(t *testing.T) {
+	// Epic fails for all of the first request's 60 games and none of the
+	// second's.
+	failing := map[string]int{}
+	for _, ns := range names("ns", 60) {
+		failing[ns] = 404
+	}
+	c := failingGames(t, failing)
+	games, err := c.AchievementTotals(context.Background(), SignIn{}, names("ns", 61))
+	checkKind(t, err, ErrPartial)
+	if len(games) != 1 {
+		t.Errorf("got %d games, want the one Epic answered for", len(games))
+	}
+}
+
+func TestACallEpicFailedForAltogetherIsNotAPartialAnswer(t *testing.T) {
+	tests := []struct {
+		name    string
+		failing map[string]int
+		want    Sentinel
+	}{
+		{"every status is 404", map[string]int{"ns-0": 404, "ns-1": 404}, ErrNotFound},
+		{"the statuses are mixed", map[string]int{"ns-0": 404, "ns-1": 500}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			games, err := failingGames(t, tt.failing).AchievementTotals(context.Background(), SignIn{}, names("ns", 2))
+			checkKind(t, err, tt.want)
+			var e *Error
+			if !errors.As(err, &e) || len(e.GraphQL) != 2 {
+				t.Errorf("err = %v, want Epic's two entries", err)
+			}
+			if len(games) != 0 {
+				t.Errorf("got %d games, want none", len(games))
+			}
+		})
+	}
+}
+
 func TestAGameMissingFromTheAnswerIsUnexpected(t *testing.T) {
 	c, _ := store(t, func(query string, v map[string]any) (int, string) {
 		return http.StatusOK, `{"data":{"Achievement":{"n0":` + noAchievements + `}}}`
 	})
 	games, err := c.AchievementTotals(context.Background(), SignIn{}, names("ns", 3))
-	if !errors.Is(err, ErrUnexpectedAnswer) {
-		t.Fatalf("err = %v, want an unexpected answer", err)
-	}
+	checkKind(t, err, ErrUnexpectedAnswer)
 	if _, ok := games["ns-0"]; !ok || len(games) != 1 {
 		t.Errorf("got %v, want the one game Epic answered for", games)
 	}
@@ -208,11 +286,11 @@ func TestAGameMissingFromTheAnswerIsUnexpected(t *testing.T) {
 
 func TestPlayerAchievements(t *testing.T) {
 	c, f := store(t, func(query string, v map[string]any) (int, string) {
-		if v["a"] != "account-1" {
-			t.Errorf("account id sent: %v", v["a"])
+		if v["epicAccountId"] != "account-1" {
+			t.Errorf("account id sent: %v", v["epicAccountId"])
 		}
 		return http.StatusOK, perAlias("PlayerAchievement", query, func(i int) string {
-			switch v[fmt.Sprintf("s%d", i)] {
+			switch v[fmt.Sprintf("sandboxId%d", i)] {
 			case "played":
 				return `{"records":[{"epicAccountId":"account-1","sandboxId":"played","totalUnlocked":1,"totalXP":10,
 					"achievementSets":[{"achievementSetId":"base","isBase":true,"totalUnlocked":1,"totalXP":10},
@@ -299,9 +377,7 @@ func TestProfile(t *testing.T) {
 	}
 
 	_, err = c.Profile(context.Background(), testSignIn(), "nobody")
-	if !errors.Is(err, ErrNotFound) {
-		t.Errorf("err = %v, want not found for an account id that belongs to nobody", err)
-	}
+	checkKind(t, err, ErrNotFound)
 }
 
 func TestProfileAchievementsIsARecordOrAReason(t *testing.T) {
@@ -369,8 +445,8 @@ func TestStorePricesAllowsAMissingOffer(t *testing.T) {
 	}
 	refs[3].ID = "gone"
 	c, f := store(t, func(query string, v map[string]any) (int, string) {
-		if v["c"] != "DK" {
-			t.Errorf("country sent: %v", v["c"])
+		if v["country"] != "DK" {
+			t.Errorf("country sent: %v", v["country"])
 		}
 		data := perAlias("Catalog", query, func(i int) string {
 			id := v[fmt.Sprintf("id%d", i)].(string)
@@ -418,6 +494,31 @@ func TestStorePricesAllowsAMissingOffer(t *testing.T) {
 	}
 }
 
+func TestStorePricesWithAnEmptyCountryLeavesTheAnswerToEpic(t *testing.T) {
+	c, f := store(t, func(query string, _ map[string]any) (int, string) {
+		return http.StatusOK, perAlias("Catalog", query, func(int) string { return `{"id":"offer-1","namespace":"ns","price":null}` })
+	})
+	if _, err := c.StorePrices(context.Background(), SignIn{}, "", []OfferRef{{Namespace: "ns", ID: "offer-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.seen()); n != 1 {
+		t.Fatalf("%d requests were made, want 1", n)
+	}
+	query, variables := f.seen()[0].graphql(t)
+	if !strings.Contains(query, "price(country: $country)") {
+		t.Errorf("the query does not ask for the price in the country given: %s", query)
+	}
+	declared, body, _ := strings.Cut(query, "{")
+	for _, used := range regexp.MustCompile(`\$\w+`).FindAllString(body, -1) {
+		if !strings.Contains(declared, used+": String!") {
+			t.Errorf("the query uses %s without declaring it: %s", used, query)
+		}
+	}
+	if country, sent := variables["country"]; !sent || country != "" {
+		t.Errorf("country sent: %v (sent: %t), want an empty string", country, sent)
+	}
+}
+
 func TestStorePricesLeavesOutAnOfferEpicFailedFor(t *testing.T) {
 	refs := []OfferRef{{Namespace: "ns", ID: "a"}, {Namespace: "ns", ID: "b"}}
 	c, _ := store(t, func(query string, v map[string]any) (int, string) {
@@ -429,6 +530,7 @@ func TestStorePricesLeavesOutAnOfferEpicFailedFor(t *testing.T) {
 	if !errors.As(err, &e) || len(e.GraphQL) != 1 || e.GraphQL[0].Message != "upstream trouble" {
 		t.Fatalf("err = %v, want what Epic said about the failure", err)
 	}
+	checkKind(t, err, ErrPartial)
 	if _, ok := offers[refs[0]]; ok {
 		t.Errorf("the offer Epic failed for has an entry, as if Epic had answered for it")
 	}
@@ -478,9 +580,211 @@ func TestStoreOffersAsksForAPriceOnlyWithACountry(t *testing.T) {
 	}
 }
 
+func TestAnOfferComesWithItsStorePagesAsEpicGivesThem(t *testing.T) {
+	offers := []string{
+		`{"id":"offer-0","namespace":"ns","offerMappings":[{"pageSlug":"silk-043af6","pageType":"productHome"},{"pageSlug":"silk-b","pageType":"offer"}]}`,
+		`{"id":"offer-1","namespace":"ns","offerMappings":[]}`,
+		`{"id":"offer-2","namespace":"ns","offerMappings":null}`,
+	}
+	c, _ := store(t, func(query string, _ map[string]any) (int, string) {
+		if !strings.Contains(query, "offerMappings { pageSlug pageType }") {
+			t.Errorf("the query does not ask for the offers' pages: %s", query)
+		}
+		switch {
+		case strings.Contains(query, "searchStore"):
+			return http.StatusOK, searchAnswer(0, 40, 3, offers...) + "}"
+		case strings.Contains(query, "Wishlist"):
+			return http.StatusOK, `{"data":{"Wishlist":{"wishlistItems":{"elements":[{"offer":` +
+				strings.Join(offers, `},{"offer":`) + `}]}}}}`
+		}
+		return http.StatusOK, perAlias("Catalog", query, func(i int) string { return offers[i] })
+	})
+	for name, read := range offerReaders(c, 3) {
+		t.Run(name, func(t *testing.T) {
+			got, err := read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 3 {
+				t.Fatalf("got %d offers, want 3", len(got))
+			}
+			want := []StoreOfferMapping{{PageSlug: "silk-043af6", PageType: "productHome"}, {PageSlug: "silk-b", PageType: "offer"}}
+			if !slices.Equal(got[0].OfferMappings, want) {
+				t.Errorf("the pages are %+v, want %+v", got[0].OfferMappings, want)
+			}
+			if p := got[1].OfferMappings; p == nil || len(p) != 0 {
+				t.Errorf("an empty list gave %#v, want an empty slice that is not nil", p)
+			}
+			if got[2].OfferMappings != nil {
+				t.Errorf("a null gave %#v, want nil", got[2].OfferMappings)
+			}
+		})
+	}
+}
+
+// offerReaders are the calls that read offers with their full fields. Each
+// gives the offers named offer-0 and on that came, in that order. n is how
+// many offers there are to ask for.
+func offerReaders(c *Client, n int) map[string]func() ([]*StoreOffer, error) {
+	ctx := context.Background()
+	pointers := func(offers []StoreOffer) []*StoreOffer {
+		out := make([]*StoreOffer, len(offers))
+		for i := range offers {
+			out[i] = &offers[i]
+		}
+		return out
+	}
+	return map[string]func() ([]*StoreOffer, error){
+		"StoreOffers": func() ([]*StoreOffer, error) {
+			var refs []OfferRef
+			for _, id := range names("offer", n) {
+				refs = append(refs, OfferRef{Namespace: "ns", ID: id})
+			}
+			answered, err := c.StoreOffers(ctx, SignIn{}, "", refs)
+			var out []*StoreOffer
+			for _, ref := range refs {
+				if o := answered[ref]; o != nil {
+					out = append(out, o)
+				}
+			}
+			return out, err
+		},
+		"StoreSearchPage": func() ([]*StoreOffer, error) {
+			page, err := c.StoreSearchPage(ctx, SignIn{}, StoreSearchParams{Details: true}, 0)
+			return pointers(page.Offers), err
+		},
+		"StoreSearch": func() ([]*StoreOffer, error) {
+			offers, err := c.StoreSearch(ctx, SignIn{}, StoreSearchParams{Details: true}, 100)
+			return pointers(offers), err
+		},
+		"Wishlist": func() ([]*StoreOffer, error) {
+			items, err := c.Wishlist(ctx, testSignIn(), WishlistParams{Offers: true})
+			var out []*StoreOffer
+			for _, item := range items {
+				out = append(out, item.Offer)
+			}
+			return out, err
+		},
+	}
+}
+
+// fieldError is an error Epic sends for one field of the offer numbered offer.
+type fieldError struct {
+	offer  int
+	field  string
+	status int
+}
+
+// twoOffers answers a query from any of [offerReaders] with offer-0 and
+// offer-1, and with an error for each of failed.
+func twoOffers(query string, failed ...fieldError) string {
+	offers := []any{`{"id":"offer-0","namespace":"ns","title":"Offer 0"}`, `{"id":"offer-1","namespace":"ns","title":"Offer 1"}`}
+	data, path := `{"Catalog":{"n0":%s,"n1":%s}}`, `"Catalog","n%d"`
+	switch {
+	case strings.Contains(query, "searchStore"):
+		data = `{"Catalog":{"searchStore":{"elements":[%s,%s],"paging":{"start":0,"count":40,"total":2}}}}`
+		path = `"Catalog","searchStore","elements",%d`
+	case strings.Contains(query, "Wishlist"):
+		data = `{"Wishlist":{"wishlistItems":{"elements":[{"offer":%s},{"offer":%s}]}}}`
+		path = `"Wishlist","wishlistItems","elements",%d,"offer"`
+	}
+	entries := make([]string, len(failed))
+	for i, e := range failed {
+		entries[i] = fmt.Sprintf(`{"message":"CatalogOffer/%s: Request failed with status code %d","path":[%s,%q],"status":%d}`,
+			e.field, e.status, fmt.Sprintf(path, e.offer), e.field, e.status)
+	}
+	return `{"data":` + fmt.Sprintf(data, offers...) + `,"errors":[` + strings.Join(entries, ",") + `]}`
+}
+
+func TestAnOfferWithoutAStorePageIsNotAFailure(t *testing.T) {
+	c, _ := store(t, func(query string, _ map[string]any) (int, string) {
+		return http.StatusOK, twoOffers(query, fieldError{0, "offerMappings", 404}, fieldError{1, "offerMappings", 404})
+	})
+	for name, read := range offerReaders(c, 2) {
+		t.Run(name, func(t *testing.T) {
+			got, err := read()
+			if err != nil {
+				t.Errorf("err = %v, want none: Epic answered that the offers have no page", err)
+			}
+			if len(got) != 2 || got[0].Title != "Offer 0" || got[1].Title != "Offer 1" {
+				t.Errorf("got %+v, want both offers with their other fields", got)
+			}
+		})
+	}
+}
+
+func TestOnlyA404ForItsStorePagesIsNoFailureOfAnOffer(t *testing.T) {
+	for _, failure := range []fieldError{{0, "offerMappings", 500}, {0, "tags", 404}} {
+		c, _ := store(t, func(query string, _ map[string]any) (int, string) {
+			return http.StatusOK, twoOffers(query, fieldError{1, "offerMappings", 404}, failure)
+		})
+		for name, read := range offerReaders(c, 2) {
+			t.Run(fmt.Sprintf("%s %s %d", name, failure.field, failure.status), func(t *testing.T) {
+				got, err := read()
+				checkKind(t, err, ErrPartial)
+				var e *Error
+				if !errors.As(err, &e) || len(e.GraphQL) != 1 || e.GraphQL[0].Status != failure.status ||
+					!strings.Contains(e.GraphQL[0].Message, failure.field) {
+					t.Errorf("err = %+v, want the one failure and not the offer without a page", e)
+				}
+				if len(got) == 0 || got[len(got)-1].ID != "offer-1" {
+					t.Errorf("got %+v, want the offer without a page kept", got)
+				}
+			})
+		}
+	}
+}
+
+func TestStoreOffersTellsAnOfferWithoutAPageFromOneEpicDoesNotHave(t *testing.T) {
+	c, _ := store(t, func(string, map[string]any) (int, string) {
+		return http.StatusOK, `{"data":{"Catalog":{
+				"n0":{"id":"offer-0","namespace":"ns","title":"No page","offerMappings":null},
+				"n1":{"id":"offer-1","namespace":"ns","title":"Page","offerMappings":[{"pageSlug":"page-1","pageType":"offer"}]},
+				"n2":null}},
+			"errors":[
+				{"message":"CatalogOffer/offerMappings: Request failed with status code 404","path":["Catalog","n0","offerMappings"],"status":404},
+				{"message":"CatalogQuery/catalogOffer: Request failed with status code 404","path":["Catalog","n2"],"status":404}]}`
+	})
+	refs := []OfferRef{{"ns", "offer-0"}, {"ns", "offer-1"}, {"ns", "offer-2"}}
+	offers, err := c.StoreOffers(context.Background(), SignIn{}, "", refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := offers[refs[0]]; o == nil || o.Title != "No page" || o.OfferMappings != nil {
+		t.Errorf("the offer without a page is %+v", o)
+	}
+	if o := offers[refs[1]]; o == nil || len(o.OfferMappings) != 1 || o.OfferMappings[0].PageSlug != "page-1" {
+		t.Errorf("the offer with a page is %+v", o)
+	}
+	if o, ok := offers[refs[2]]; !ok || o != nil {
+		t.Errorf("the offer Epic does not have is %+v (answered for: %v), want nil", o, ok)
+	}
+}
+
+func TestCallsForLessThanAnOffersDetailsAskForNoStorePages(t *testing.T) {
+	c, f := store(t, func(query string, _ map[string]any) (int, string) { return http.StatusOK, twoOffers(query) })
+	ctx := context.Background()
+	refs := []OfferRef{{"ns", "offer-0"}, {"ns", "offer-1"}}
+	_, prices := c.StorePrices(ctx, SignIn{}, "DK", refs)
+	_, page := c.StoreSearchPage(ctx, SignIn{}, StoreSearchParams{Country: "DK"}, 0)
+	_, search := c.StoreSearch(ctx, SignIn{}, StoreSearchParams{Country: "DK"}, 40)
+	_, wishlist := c.Wishlist(ctx, testSignIn(), WishlistParams{Country: "DK"})
+	if err := errors.Join(prices, page, search, wishlist); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.seen()); n != 4 {
+		t.Errorf("%d requests were made, want one a call", n)
+	}
+	for _, r := range f.seen() {
+		if query, _ := r.graphql(t); strings.Contains(query, "offerMappings") {
+			t.Errorf("the query asks for pages, which nobody chose: %s", query)
+		}
+	}
+}
+
 func TestWishlist(t *testing.T) {
 	c, _ := store(t, func(query string, v map[string]any) (int, string) {
-		if !strings.Contains(query, "wishlistItems") || v["c"] != "DK" {
+		if !strings.Contains(query, "wishlistItems") || v["country"] != "DK" {
 			t.Errorf("asked with %v: %s", v, query)
 		}
 		offer := fmt.Sprintf(storeOfferJSON, `,"price":{"totalPrice":{"originalPrice":5900,"discountPrice":2950,"discount":2950,"currencyCode":"DKK"}}`)
@@ -523,12 +827,101 @@ func TestWishlistAsksForOnlyWhatTheCallerChose(t *testing.T) {
 		t.Errorf("the bare entries were asked for with their offers: %s", bare)
 	}
 	priced, v := f.seen()[1].graphql(t)
-	if !strings.Contains(priced, "offer { id namespace price(country: $c)") || strings.Contains(priced, "title") || v["c"] != "DK" {
+	if !strings.Contains(priced, "offer { id namespace price(country: $country)") || strings.Contains(priced, "title") || v["country"] != "DK" {
 		t.Errorf("the prices were not asked for alone: %s", priced)
 	}
 	whole, v := f.seen()[2].graphql(t)
 	if !strings.Contains(whole, "longDescription") || strings.Contains(whole, "price(") || len(v) != 0 {
 		t.Errorf("the offers were not asked for without prices: %s", whole)
+	}
+}
+
+func TestAProfileMissingAPieceIsAPartialAnswer(t *testing.T) {
+	profile := `{"epicAccountId":"account-2","displayName":"Other","avatar":null,"privacy":null}`
+	c, _ := store(t, func(query string, v map[string]any) (int, string) {
+		return http.StatusOK, `{"data":{"PlayerProfile":{"playerProfile":` + profile + `}},
+			"errors":[{"message":"socket hang up","path":["PlayerProfile","playerProfile","avatar"],"status":500}]}`
+	})
+	p, err := c.Profile(context.Background(), testSignIn(), "account-2")
+	checkKind(t, err, ErrPartial)
+	if p.DisplayName != "Other" || p.Avatar != nil {
+		t.Errorf("got %+v, want the profile without its picture", p)
+	}
+	var e *Error
+	if !errors.As(err, &e) || len(e.GraphQL) != 1 || e.GraphQL[0].Message != "socket hang up" {
+		t.Errorf("err = %v, want what Epic said about the failure", err)
+	}
+
+	profile = "null"
+	p, err = c.Profile(context.Background(), testSignIn(), "account-2")
+	checkKind(t, err, "")
+	if p != (Profile{}) {
+		t.Errorf("got %+v, want no profile", p)
+	}
+}
+
+func TestCallsThatGiveNothingWhenTheStoreSendsErrors(t *testing.T) {
+	c, _ := store(t, func(query string, v map[string]any) (int, string) {
+		var data string
+		switch {
+		case strings.Contains(query, "myAccount"):
+			data = `{"Account":{"myAccount":{"id":"account-1","displayName":"Player One","externalAuths":null}}}`
+		case strings.Contains(query, "accounts("):
+			data = `{"Account":{"accounts":[{"id":"account-1","displayName":"Player One"},{"id":"account-2","displayName":null}]}}`
+		default:
+			data = `{"PlayerProfile":{"playerProfile":{"productAchievements":null}}}`
+		}
+		return http.StatusOK, `{"data":` + data + `,"errors":[{"message":"socket hang up","path":["somewhere"],"status":500}]}`
+	})
+	ctx := context.Background()
+
+	me, err := c.MyAccount(ctx, testSignIn())
+	checkKind(t, err, "")
+	if me.ID != "" {
+		t.Errorf("MyAccount gave %+v beside the error", me)
+	}
+	names, err := c.Accounts(ctx, SignIn{}, []string{"account-1", "account-2"})
+	checkKind(t, err, "")
+	if names != nil {
+		t.Errorf("Accounts gave %+v beside the error", names)
+	}
+	for name, call := range map[string]func(context.Context, SignIn, string, string) (ProfileAchievements, error){
+		"ProfileAchievements":      c.ProfileAchievements,
+		"ProfileAchievementTotals": c.ProfileAchievementTotals,
+	} {
+		got, err := call(ctx, SignIn{}, "account-2", "product-1")
+		checkKind(t, err, "")
+		if got != (ProfileAchievements{}) {
+			t.Errorf("%s gave %+v beside the error", name, got)
+		}
+	}
+}
+
+func TestAWishlistMissingAnOfferIsAPartialAnswer(t *testing.T) {
+	const entry = `{"id":"w%d","offerId":"offer-%d","namespace":"ns","created":"2026-01-02T15:04:05.678Z","updated":"2026-01-03T15:04:05.678Z","offer":%s}`
+	wishlist := `{"elements":[` + fmt.Sprintf(entry, 1, 1, "null") + "," + fmt.Sprintf(entry, 2, 2, `{"id":"offer-2","namespace":"ns","title":"Two"}`) + `]}`
+	status := http.StatusInternalServerError
+	c, _ := store(t, func(query string, v map[string]any) (int, string) {
+		return http.StatusOK, `{"data":{"Wishlist":{"wishlistItems":` + wishlist + `}},
+			"errors":[{"message":"no offer","path":["Wishlist","wishlistItems","elements",0,"offer"],"status":` + fmt.Sprint(status) + `}]}`
+	})
+	// An offer Epic says it does not have is no more the whole list missing
+	// than one it failed to get.
+	for _, status = range []int{http.StatusInternalServerError, http.StatusNotFound} {
+		items, err := c.Wishlist(context.Background(), testSignIn(), WishlistParams{Offers: true})
+		checkKind(t, err, ErrPartial)
+		if len(items) != 2 || items[0].OfferID != "offer-1" || items[0].Offer != nil || items[1].Offer == nil || items[1].Offer.Title != "Two" {
+			t.Errorf("got %+v, want both entries, the first without its offer", items)
+		}
+	}
+
+	status = http.StatusInternalServerError
+	for _, wishlist = range []string{"null", `{"elements":[]}`} {
+		items, err := c.Wishlist(context.Background(), testSignIn(), WishlistParams{Offers: true})
+		checkKind(t, err, "")
+		if len(items) != 0 {
+			t.Errorf("got %+v, want nothing", items)
+		}
 	}
 }
 
@@ -658,11 +1051,97 @@ func TestStoreLibraryGoesOnPastAPageThatCameWithErrors(t *testing.T) {
 	if !errors.As(err, &e) || len(e.GraphQL) != 1 || !strings.Contains(e.GraphQL[0].Message, "socket hang up") {
 		t.Fatalf("err = %v, want what Epic said about the failure", err)
 	}
+	checkKind(t, err, ErrPartial)
 	if len(records) != 2 || records[0].CatalogItem != nil || records[1].CatalogItem == nil || records[1].CatalogItem.Title != "Two" {
 		t.Errorf("got %d records, want both pages' records, the first without its catalog item", len(records))
 	}
 	if n := len(f.seen()); n != 2 {
 		t.Errorf("%d requests were made, want both pages asked for", n)
+	}
+}
+
+func TestAStoreLibraryPageWithErrorsIsAPartialAnswer(t *testing.T) {
+	record := `{"namespace":"ns1","catalogItemId":"item1","appName":"app1","acquisitionDate":"2026-01-02T15:04:05.678Z","catalogItem":null}`
+	records := record
+	c, _ := store(t, func(query string, v map[string]any) (int, string) {
+		return http.StatusOK, `{"data":{"Library":{"libraryItems":{"records":[` + records + `],"responseMetadata":{"nextCursor":null,"stateToken":"st"}}}},
+			"errors":[{"message":"socket hang up","path":["Library","libraryItems","records",0,"catalogItem"],"status":500}]}`
+	})
+	page, err := c.StoreLibraryPage(context.Background(), testSignIn(), StoreLibraryParams{CatalogItem: true}, "")
+	checkKind(t, err, ErrPartial)
+	if len(page.Records) != 1 {
+		t.Errorf("got %d records, want the one that came", len(page.Records))
+	}
+
+	records = ""
+	_, err = c.StoreLibraryPage(context.Background(), testSignIn(), StoreLibraryParams{CatalogItem: true}, "")
+	checkKind(t, err, "")
+	_, err = c.StoreLibrary(context.Background(), testSignIn(), StoreLibraryParams{CatalogItem: true})
+	checkKind(t, err, "")
+}
+
+func TestAStoreLibraryPageThatFailedWholeIsTheZeroPage(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   Sentinel
+	}{
+		{"a status that is not 2xx", 500, `{"errors":[{"message":"Invalid request","status":500}]}`, ""},
+		{"data that does not decode", 200, `{"data":{"Library":{"libraryItems":{"records":[{"namespace":"ns1"},{"namespace":2}],
+			"responseMetadata":{"nextCursor":"c2","stateToken":"st"}}}}}`, ErrUnexpectedAnswer},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := store(t, func(string, map[string]any) (int, string) { return tt.status, tt.body })
+			page, err := c.StoreLibraryPage(context.Background(), testSignIn(), StoreLibraryParams{}, "")
+			checkKind(t, err, tt.want)
+			if page.Records != nil || page.NextCursor != "" || page.StateToken != "" {
+				t.Errorf("got %+v, want the zero page", page)
+			}
+		})
+	}
+}
+
+func TestAStoreLibraryCutShortHasTheKindOfWhatEndedIt(t *testing.T) {
+	// The first page comes with an entry of status 404 beside it, and the
+	// second is what ends the reading.
+	const again = `{"data":{"Library":{"libraryItems":{"records":[
+		{"namespace":"ns2","catalogItemId":"item2","appName":"app2","acquisitionDate":"2026-01-02T15:04:05.678Z"}],
+		"responseMetadata":{"nextCursor":"c2","stateToken":"st"}}}}}`
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		want    Sentinel
+		records int
+	}{
+		{"a page that failed whole", 500, `{"errors":[{"message":"Invalid request","status":500}]}`, "", 1},
+		{"a refused sign-in", 401, `{"errors":[{"message":"no","status":401}]}`, ErrUnauthorized, 1},
+		{"a rate limit", 429, `{}`, ErrRateLimited, 1},
+		{"a repeated cursor", 200, again, ErrUnexpectedAnswer, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := store(t, func(query string, v map[string]any) (int, string) {
+				if v["cursor"] == "c2" {
+					return tt.status, tt.body
+				}
+				return http.StatusOK, `{"data":{"Library":{"libraryItems":{"records":[
+					{"namespace":"ns1","catalogItemId":"item1","appName":"app1","acquisitionDate":"2026-01-02T15:04:05.678Z","catalogItem":null}],
+					"responseMetadata":{"nextCursor":"c2","stateToken":"st"}}}},
+					"errors":[{"message":"the earlier entry","path":["Library","libraryItems","records",0,"catalogItem"],"status":404}]}`
+			})
+			records, err := c.StoreLibrary(context.Background(), testSignIn(), StoreLibraryParams{CatalogItem: true})
+			checkKind(t, err, tt.want)
+			if len(records) != tt.records {
+				t.Errorf("got %d records, want %d", len(records), tt.records)
+			}
+			var e *Error
+			if !errors.As(err, &e) || len(e.GraphQL) != 1 || e.GraphQL[0].Message != "the earlier entry" {
+				t.Errorf("err = %v, want the earlier page's entry to be reached from it", err)
+			}
+		})
 	}
 }
 
@@ -685,9 +1164,8 @@ func TestAnAnswerWithNeitherDataNorErrorsIsUnexpected(t *testing.T) {
 	c, _ := store(t, func(query string, v map[string]any) (int, string) {
 		return http.StatusOK, `{"data":null}`
 	})
-	if _, err := c.Accounts(context.Background(), SignIn{}, []string{"account-1"}); !errors.Is(err, ErrUnexpectedAnswer) {
-		t.Errorf("err = %v, want an unexpected answer", err)
-	}
+	_, err := c.Accounts(context.Background(), SignIn{}, []string{"account-1"})
+	checkKind(t, err, ErrUnexpectedAnswer)
 }
 
 func TestAccounts(t *testing.T) {
@@ -762,25 +1240,5 @@ func TestCountTokens(t *testing.T) {
 		if got := countTokens(tt.query); got != tt.want {
 			t.Errorf("countTokens(%q) = %d, want %d", tt.query, got, tt.want)
 		}
-	}
-}
-
-func TestHowManyGamesFitInARequest(t *testing.T) {
-	q := aliased{
-		top: "Achievement", field: "productAchievementsRecordBySandbox", shared: "$l: String!",
-		decl: func(i int) string { return fmt.Sprintf("$s%d: String!", i) },
-		args: func(i int) string { return fmt.Sprintf("sandboxId: $s%d, locale: $l", i) },
-	}
-	q.selection = gameTotalsSelection
-	if got := q.fit(); got != 60 {
-		t.Errorf("%d games' totals fit in a request, want the store's most: 60", got)
-	}
-	// Epic answered 35 games with every achievement and refused 37.
-	q.selection = gameListSelection
-	if got := q.fit(); got != 35 {
-		t.Errorf("%d games' achievements fit in a request, want 35", got)
-	}
-	if n := countTokens(q.query(q.fit())); n > 2500 {
-		t.Errorf("the fullest query has %d tokens", n)
 	}
 }

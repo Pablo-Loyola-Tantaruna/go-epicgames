@@ -3,7 +3,9 @@ package epicgames
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -220,6 +222,109 @@ func TestAnAnswerThatIsNotEpics(t *testing.T) {
 	}
 }
 
+func TestARedirectedStoreCallIsAnUnexpectedAnswer(t *testing.T) {
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("the redirect was followed with a %s, want a GET", r.Method)
+		}
+		answer(w, http.StatusBadRequest, `{"errors":[{"message":"GraphQL operations must contain a non-empty query","status":500}]}`)
+	}))
+	defer elsewhere.Close()
+	c, _ := newFake(t, func(w http.ResponseWriter, r request) {
+		w.Header().Set("Location", elsewhere.URL+"/moved/account-1?id=account-1")
+		w.WriteHeader(http.StatusFound)
+	})
+
+	_, err := c.MyAccount(context.Background(), testSignIn())
+
+	checkKind(t, err, ErrUnexpectedAnswer)
+	host := strings.TrimPrefix(elsewhere.URL, "http://")
+	var e *Error
+	if !errors.As(err, &e) || e.Service != ServiceStore || e.Status != http.StatusBadRequest || e.RedirectedTo != host {
+		t.Errorf("the error does not say which service was redirected where: %#v", err)
+	}
+	if !strings.Contains(err.Error(), "redirected") || !strings.Contains(err.Error(), host) {
+		t.Errorf("the error does not name the redirect: %v", err)
+	}
+	if all := fmt.Sprintf("%v %+v", err, *e); strings.Contains(all, "moved") || strings.Contains(all, "account-1") {
+		t.Errorf("the error holds more of the redirect's address than its host: %s", all)
+	}
+}
+
+func TestWhateverARedirectEndsInIsAnUnexpectedAnswer(t *testing.T) {
+	const refused = `{"errorCode":"errors.com.epicgames.account.auth_token.invalid_refresh_token","errorMessage":"Sorry"}`
+	store := func(c *Client) error { _, err := c.MyAccount(context.Background(), testSignIn()); return err }
+	library := func(c *Client) error { _, err := c.Playtime(context.Background(), testSignIn()); return err }
+	account := func(c *Client) error { _, err := c.Renew(context.Background(), testSignIn()); return err }
+	tests := []struct {
+		name   string
+		call   func(c *Client) error
+		status int
+		body   string
+	}{
+		{"a success from the store", store, http.StatusOK, `{"data":{"Account":{"myAccount":{"id":"account-1"}}}}`},
+		{"a success from the library", library, http.StatusOK, `[]`},
+		{"a sign-in", account, http.StatusOK, `{"access_token":"access-2"}`},
+		{"a dead sign-in", account, http.StatusBadRequest, refused},
+		{"401", library, http.StatusUnauthorized, refused},
+		{"403", library, http.StatusForbidden, refused},
+		{"404", library, http.StatusNotFound, refused},
+		{"429", library, http.StatusTooManyRequests, ``},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := newFake(t, func(w http.ResponseWriter, r request) {
+				if r.Path != "/elsewhere" {
+					w.Header().Set("Location", "/elsewhere")
+					w.WriteHeader(http.StatusFound)
+					return
+				}
+				answer(w, tt.status, tt.body)
+			})
+			err := tt.call(c)
+			checkKind(t, err, ErrUnexpectedAnswer)
+			var e *Error
+			if !errors.As(err, &e) || e.Status != tt.status || e.RedirectedTo == "" {
+				t.Errorf("the error does not say what answered after the redirect: %#v", err)
+			}
+			if len(f.seen()) != 2 || len(f.waited()) != 0 {
+				t.Errorf("%d requests and waits %v, want the call, the redirect and no wait", len(f.seen()), f.waited())
+			}
+		})
+	}
+}
+
+func TestARedirectTheHTTPClientDoesNotFollowIsAnUnexpectedAnswer(t *testing.T) {
+	tests := []struct{ name, contentType, body string }{
+		{"a page", "text/html", "<html>302 Found</html>"},
+		{"GraphQL errors", "application/json", `{"errors":[{"message":"Sorry","status":404}]}`},
+		{"Epic's error document", "application/json", `{"errorCode":"errors.com.epicgames.account.auth_token.invalid_refresh_token"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, f := newFake(t, func(w http.ResponseWriter, r request) {
+				w.Header().Set("Content-Type", tt.contentType)
+				w.Header().Set("Location", "/elsewhere")
+				w.WriteHeader(http.StatusFound)
+				_, _ = w.Write([]byte(tt.body))
+			})
+			// The fake's own HTTP client, which the caller would have set up so.
+			f.srv.Client().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+			_, err := c.MyAccount(context.Background(), testSignIn())
+
+			checkKind(t, err, ErrUnexpectedAnswer)
+			var e *Error
+			if !errors.As(err, &e) || e.Status != http.StatusFound || e.RedirectedTo != "" {
+				t.Errorf("the error does not say Epic answered with the redirect itself: %#v", err)
+			}
+			if len(f.seen()) != 1 {
+				t.Errorf("%d requests were made, want 1", len(f.seen()))
+			}
+		})
+	}
+}
+
 func TestTheStatusesACallerTellsApart(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -375,6 +480,136 @@ func TestACallThatNeedsASignInIsNotSentWithoutOne(t *testing.T) {
 	}
 	if _, _, err := c.Fresh(ctx, none); !errors.Is(err, ErrSignInAgain) {
 		t.Errorf("Fresh without a sign-in: err = %v, want one that is ErrSignInAgain", err)
+	}
+	if n := len(f.seen()); n != 0 {
+		t.Errorf("%d requests were made", n)
+	}
+}
+
+func TestACallThatNeedsTheAccountIDIsNotSentWithoutIt(t *testing.T) {
+	// With a pace, a second request to a service would wait: a refused call
+	// takes no turn.
+	c, f := newFake(t, func(w http.ResponseWriter, r request) {
+		t.Errorf("Epic was asked: %s %s", r.Method, r.Path)
+		answer(w, http.StatusOK, `{}`)
+	}, WithPace(ServiceLibrary, time.Second), WithPace(ServiceEntitlement, time.Second), WithPace(ServiceStore, time.Second))
+	ctx := context.Background()
+	s := testSignIn()
+	s.AccountID = ""
+	tests := []struct {
+		method string
+		// says is what the error calls the call.
+		says string
+		call func() error
+	}{
+		{"Playtime", "hours played", func() error { _, err := c.Playtime(ctx, s); return err }},
+		{"EntitlementsPage", "entitlements", func() error { _, err := c.EntitlementsPage(ctx, s, 0, 10); return err }},
+		{"Entitlements", "entitlements", func() error { _, err := c.Entitlements(ctx, s); return err }},
+		{"PlayerAchievements", "player achievements", func() error {
+			_, err := c.PlayerAchievements(ctx, s, names("ns", 100))
+			return err
+		}},
+		{"PlayerAchievementTotals", "player achievement totals", func() error {
+			_, err := c.PlayerAchievementTotals(ctx, s, names("ns", 100))
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			err := tt.call()
+			checkKind(t, err, ErrUnauthorized)
+			for _, want := range []string{tt.says + ":", "not sent", "no account id"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the error does not say %q: %v", want, err)
+				}
+			}
+		})
+	}
+	if n := len(f.seen()); n != 0 {
+		t.Errorf("%d requests were made", n)
+	}
+	if waits := f.waited(); len(waits) != 0 {
+		t.Errorf("the refused calls waited %v for their turn", waits)
+	}
+}
+
+func TestACallThatNeedsNoSignInIsSentWithoutOne(t *testing.T) {
+	ctx := context.Background()
+	var none SignIn
+	offers := []OfferRef{{Namespace: "ns", ID: "offer"}}
+	const (
+		games   = `{"data":{"Achievement":{"n0":{"productId":null,"achievementSets":[]}}}}`
+		prices  = `{"data":{"Catalog":{"n0":{"id":"offer","namespace":"ns"}}}}`
+		search  = `{"data":{"Catalog":{"searchStore":{"elements":[],"paging":{"start":0,"count":40,"total":0}}}}}`
+		profile = `{"data":{"PlayerProfile":{"playerProfile":{"epicAccountId":"account-2",
+			"productAchievements":{"message":"Request failed with status code 404"}}}}}`
+	)
+	tests := []struct {
+		method string
+		answer string
+		call   func(c *Client) error
+	}{
+		{"Accounts", `{"data":{"Account":{"accounts":[]}}}`, func(c *Client) error {
+			_, err := c.Accounts(ctx, none, []string{"account-2"})
+			return err
+		}},
+		{"Profile", profile, func(c *Client) error { _, err := c.Profile(ctx, none, "account-2"); return err }},
+		{"AchievementTotals", games, func(c *Client) error {
+			_, err := c.AchievementTotals(ctx, none, []string{"ns"})
+			return err
+		}},
+		{"Achievements", games, func(c *Client) error {
+			_, err := c.Achievements(ctx, none, "en", []string{"ns"})
+			return err
+		}},
+		{"StorePrices", prices, func(c *Client) error { _, err := c.StorePrices(ctx, none, "DK", offers); return err }},
+		{"StoreOffers", prices, func(c *Client) error { _, err := c.StoreOffers(ctx, none, "DK", offers); return err }},
+		{"StoreSearchPage", search, func(c *Client) error {
+			_, err := c.StoreSearchPage(ctx, none, StoreSearchParams{Keywords: "hades"}, 0)
+			return err
+		}},
+		{"StoreSearch", search, func(c *Client) error {
+			_, err := c.StoreSearch(ctx, none, StoreSearchParams{Keywords: "hades"}, 40)
+			return err
+		}},
+		{"ProfileAchievementTotals", profile, func(c *Client) error {
+			_, err := c.ProfileAchievementTotals(ctx, none, "account-2", "product-1")
+			return err
+		}},
+		{"ProfileAchievements", profile, func(c *Client) error {
+			_, err := c.ProfileAchievements(ctx, none, "account-2", "product-1")
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			c, f := newFake(t, func(w http.ResponseWriter, r request) { answer(w, http.StatusOK, tt.answer) })
+			if err := tt.call(c); err != nil {
+				t.Fatal(err)
+			}
+			seen := f.seen()
+			if len(seen) != 1 {
+				t.Fatalf("%d requests were made, want 1", len(seen))
+			}
+			if got, sent := seen[0].Header["Authorization"]; sent {
+				t.Errorf("an Authorization header was sent: %q", got)
+			}
+		})
+	}
+}
+
+func TestAnEmptyListAsksEpicNothing(t *testing.T) {
+	c, f := newFake(t, func(w http.ResponseWriter, r request) { answer(w, http.StatusOK, `{}`) })
+	ctx := context.Background()
+	var none SignIn
+	if items, err := c.CatalogItems(ctx, none, "ns", nil, CatalogParams{}); err != nil || len(items) != 0 {
+		t.Errorf("CatalogItems gave %v, %v", items, err)
+	}
+	if records, err := c.PlayerAchievements(ctx, none, nil); err != nil || len(records) != 0 {
+		t.Errorf("PlayerAchievements gave %v, %v", records, err)
+	}
+	if records, err := c.PlayerAchievementTotals(ctx, none, nil); err != nil || len(records) != 0 {
+		t.Errorf("PlayerAchievementTotals gave %v, %v", records, err)
 	}
 	if n := len(f.seen()); n != 0 {
 		t.Errorf("%d requests were made", n)

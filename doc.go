@@ -1,7 +1,6 @@
-// Package epicgames is a client for the Epic Games services that hold a
-// player's library: signing in, listing what an account owns, and reading
-// catalog details, offers, prices, achievements, hours played and the
-// wishlist.
+// Package epicgames reads a player's Epic Games account: signing in, listing
+// what the account owns, searching the store, and reading catalog details,
+// offers, prices, achievements, hours played and the wishlist.
 //
 // It is unofficial and the services are not a public API.
 // docs/epic-games-services.md describes how they behave, and the client is
@@ -43,5 +42,14 @@
 // A failure Epic answered with is an [*Error]; a request that never got an
 // answer is an [*UnreachableError]; a rate limit the client could not wait
 // out is a [*RateLimitError]. All can be tested with [errors.Is] against the
-// Err constants of this package.
+// Err constants of this package: [ErrSignInAgain], [ErrCodeRefused],
+// [ErrCorrectiveAction], [ErrUnauthorized], [ErrForbidden], [ErrNotFound],
+// [ErrPartial], [ErrRateLimited], [ErrUnreachable], [ErrUnexpectedAnswer] and
+// [ErrSearchLimit].
+//
+// [ErrPartial] says that the call ran to its end and returned everything Epic
+// would give, but that Epic failed for the rest. The GraphQL field of the
+// [*Error] holds what Epic said about each failure. When something else ended
+// the call after such failures, the error is of that kind instead, and
+// [errors.As] with an [*Error] still finds the earlier entries.
 package epicgames
