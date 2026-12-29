@@ -1,6 +1,6 @@
 // Package epicgames reads a player's Epic Games account: signing in, listing
-// what the account owns, and reading catalog details, offers, prices,
-// achievements, hours played and the wishlist.
+// what the account owns, searching the store, and reading catalog details,
+// offers, prices, achievements, hours played and the wishlist.
 //
 // It is unofficial and the services are not a public API.
 // docs/epic-games-services.md describes how they behave, and the client is
@@ -44,8 +44,8 @@
 // out is a [*RateLimitError]. All can be tested with [errors.Is] against the
 // Err constants of this package: [ErrSignInAgain], [ErrCodeRefused],
 // [ErrCorrectiveAction], [ErrUnauthorized], [ErrForbidden], [ErrNotFound],
-// [ErrPartial], [ErrRateLimited], [ErrUnreachable] and
-// [ErrUnexpectedAnswer].
+// [ErrPartial], [ErrRateLimited], [ErrUnreachable], [ErrUnexpectedAnswer] and
+// [ErrSearchLimit].
 //
 // [ErrPartial] says that the call ran to its end and returned everything Epic
 // would give, but that Epic failed for the rest. The GraphQL field of the
